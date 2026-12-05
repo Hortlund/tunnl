@@ -16,23 +16,25 @@ const (
 )
 
 type metrics struct {
-	startedAt        time.Time
-	totalConnections atomic.Uint64
-	totalRequests    atomic.Uint64
-	failedRequests   atomic.Uint64
-	responseBytes    atomic.Uint64
-	mu               sync.RWMutex
-	history          []admin.MetricSample
-	previous         metricCounters
+	startedAt          time.Time
+	totalConnections   atomic.Uint64
+	totalRequests      atomic.Uint64
+	successfulRequests atomic.Uint64
+	failedRequests     atomic.Uint64
+	responseBytes      atomic.Uint64
+	mu                 sync.RWMutex
+	history            []admin.MetricSample
+	previous           metricCounters
 }
 
 type metricCounters struct {
-	at       time.Time
-	requests uint64
-	failures uint64
-	bytes    uint64
-	totalCPU float64
-	idleCPU  float64
+	at        time.Time
+	requests  uint64
+	successes uint64
+	failures  uint64
+	bytes     uint64
+	totalCPU  float64
+	idleCPU   float64
 }
 
 type runtimeSnapshot struct {
@@ -47,27 +49,35 @@ type runtimeSnapshot struct {
 func newMetrics() *metrics { return &metrics{startedAt: time.Now().UTC()} }
 
 func (m *metrics) sample(activeTunnels int) admin.MetricSample {
-	return m.record(time.Now().UTC(), activeTunnels, readRuntimeSnapshot())
+	return m.record(time.Now(), activeTunnels, readRuntimeSnapshot())
 }
 
 func (m *metrics) record(now time.Time, activeTunnels int, runtimeValue runtimeSnapshot) admin.MetricSample {
 	current := metricCounters{
-		at:       now,
-		requests: m.totalRequests.Load(),
-		failures: m.failedRequests.Load(),
-		bytes:    m.responseBytes.Load(),
-		totalCPU: runtimeValue.totalCPU,
-		idleCPU:  runtimeValue.idleCPU,
+		at:        now,
+		requests:  m.totalRequests.Load(),
+		successes: m.successfulRequests.Load(),
+		failures:  m.failedRequests.Load(),
+		bytes:     m.responseBytes.Load(),
+		totalCPU:  runtimeValue.totalCPU,
+		idleCPU:   runtimeValue.idleCPU,
 	}
 	m.mu.Lock()
-	value := admin.MetricSample{Timestamp: now, ActiveTunnels: activeTunnels, HeapBytes: runtimeValue.heapBytes, Goroutines: runtimeValue.goroutines}
+	defer m.mu.Unlock()
+	value := admin.MetricSample{Timestamp: now.UTC(), ActiveTunnels: activeTunnels, HeapBytes: runtimeValue.heapBytes, Goroutines: runtimeValue.goroutines}
 	if !m.previous.at.IsZero() {
+		// Sub uses the monotonic readings from time.Now, even when the wall clock changes.
 		elapsed := now.Sub(m.previous.at).Seconds()
-		if elapsed > 0 {
-			value.RequestsPerSecond = float64(current.requests-m.previous.requests) / elapsed
-			value.FailuresPerSecond = float64(current.failures-m.previous.failures) / elapsed
-			value.BytesPerSecond = float64(current.bytes-m.previous.bytes) / elapsed
+		if elapsed <= 0 {
+			return m.history[len(m.history)-1]
 		}
+		value.IntervalSeconds = elapsed
+		value.FailedRequests = current.failures - m.previous.failures
+		value.CompletedRequests = current.successes - m.previous.successes + value.FailedRequests
+		value.ResponseBytes = current.bytes - m.previous.bytes
+		value.RequestsPerSecond = float64(current.requests-m.previous.requests) / elapsed
+		value.FailuresPerSecond = float64(value.FailedRequests) / elapsed
+		value.BytesPerSecond = float64(value.ResponseBytes) / elapsed
 		cpuTotal := current.totalCPU - m.previous.totalCPU
 		cpuBusy := cpuTotal - (current.idleCPU - m.previous.idleCPU)
 		if cpuTotal > 0 && cpuBusy > 0 {
@@ -83,7 +93,6 @@ func (m *metrics) record(now time.Time, activeTunnels int, runtimeValue runtimeS
 		copy(m.history, m.history[len(m.history)-metricHistoryLimit:])
 		m.history = m.history[:metricHistoryLimit]
 	}
-	m.mu.Unlock()
 	return value
 }
 

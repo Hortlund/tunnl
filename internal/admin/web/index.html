@@ -4,128 +4,279 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="{{.CSRF}}">
-  <title>tunnl control</title>
+  <title>Overview · tunnl control</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/mark.svg">
   <link rel="stylesheet" href="/assets/app.css">
-  <script src="/assets/app.js" defer></script>
+  <script type="module" src="/assets/app.js"></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand"><span class="brand-mark"></span><span>tunnl</span><span class="product-label">control</span></div>
-    <div class="topbar-right"><span id="server-version" class="version-label">—</span><button id="logout" class="button-quiet" type="button">Sign out</button></div>
-  </header>
+  <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-overview" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7M5 9v11h5v-6h4v6h5V9"/></symbol>
+    <symbol id="i-traffic" viewBox="0 0 24 24"><path d="M4 20v-6m5 6V9m6 11V5m5 15V2"/></symbol>
+    <symbol id="i-tunnels" viewBox="0 0 24 24"><path d="M3 8h18m-4-4 4 4-4 4M21 16H3m4-4-4 4 4 4"/></symbol>
+    <symbol id="i-access" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.8 20v-2a5 5 0 0 1 5-5h2.4a5 5 0 0 1 5 5v2M17 5a3.5 3.5 0 0 1 0 7m4.2 8v-2a5 5 0 0 0-3.1-4.6"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 22 2.7-1.6c3.2-1.8 5.3-5.3 5.3-9V6l-8-4-8 4v5.4c0 3.7 2.1 7.2 5.3 9L12 22Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5m5 5 4 4-4 4m4-4H8"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 6v5h-5M4 18v-5h5m10-2a7 7 0 0 0-12-5l-3 3m16 6-3 3a7 7 0 0 1-12-5"/></symbol>
+    <symbol id="i-nodes" viewBox="0 0 24 24"><circle cx="12" cy="5.5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="m10.5 8-4 7m7-7 4 7"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 2 10 6-10 6L2 8l10-6ZM2 12l10 6 10-6M2 16l10 6 10-6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="m10.3 4-8 14a2 2 0 0 0 1.7 3h16a2 2 0 0 0 1.7-3l-8-14a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4m0 4h.01"/></symbol>
+    <symbol id="i-data" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h2m-2 11h2"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></symbol>
+    <symbol id="i-client" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="9" r="5"/><path d="m12 12 8 8m-3-3 2-2m-4 0 2-2"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  </svg>
 
-  <main class="workspace">
-    <section class="overview" aria-labelledby="overview-title">
-      <div class="section-heading">
-        <div><p class="eyebrow">Live server</p><h1 id="overview-title">Overview</h1></div>
-        <div id="server-health" class="health"><span class="pulse"></span><span id="health-label">Operational</span><span id="last-refresh" class="muted">connecting</span></div>
+  <a class="skip-link" href="#workspace">Skip to content</a>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#overview" aria-label="tunnl control overview">
+        <img src="/assets/mark.svg" alt="" width="42" height="42">
+        <span><strong>tunnl</strong><small>Control</small></span>
+      </a>
+      <nav class="navigation" aria-label="Control panel">
+        <a href="#overview" data-page="overview" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-overview"/></svg>Overview</a>
+        <a href="#traffic" data-page="traffic"><svg class="icon" aria-hidden="true"><use href="#i-traffic"/></svg>Traffic</a>
+        <a href="#tunnels" data-page="tunnels"><svg class="icon" aria-hidden="true"><use href="#i-tunnels"/></svg>Tunnels</a>
+        <a href="#access" data-page="access"><svg class="icon" aria-hidden="true"><use href="#i-access"/></svg>Access</a>
+        <a href="#dns" data-page="dns"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>DNS &amp; TLS</a>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="relay-summary">
+          <span class="dot" data-connection-dot></span>
+          <div><span id="sidebar-status">Connecting</span><code id="sidebar-domain">—</code></div>
+        </div>
+        <button id="logout" class="logout" type="button" aria-label="Sign out"><svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg><span>Sign out</span></button>
       </div>
-      <div class="metrics">
-        <div class="metric"><span>Active tunnels</span><strong id="metric-active">—</strong></div>
-        <div class="metric"><span>Request rate</span><strong id="metric-request-rate">—</strong></div>
-        <div class="metric"><span>Error rate</span><strong id="metric-error-rate">—</strong></div>
-        <div class="metric"><span>Response rate</span><strong id="metric-byte-rate">—</strong></div>
-        <div class="metric"><span>Total requests</span><strong id="metric-requests">—</strong></div>
-        <div class="metric"><span>Uptime</span><strong id="metric-uptime">—</strong></div>
-      </div>
-    </section>
+    </aside>
 
-    <section class="data-section telemetry-section" aria-labelledby="traffic-title">
-      <div class="section-heading compact">
-        <div><p class="eyebrow">Last 30 minutes</p><h2 id="traffic-title">Traffic &amp; reliability</h2></div>
-        <span id="sample-count" class="muted">Collecting samples</span>
+    <header class="topbar">
+      <div class="topbar-title">
+        <span class="page-label" id="page-label">Overview</span>
+        <span class="relay-version mono" id="relay-version" hidden></span>
       </div>
-      <div class="chart-grid">
-        <article class="chart" id="requests-chart"><div class="chart-head"><div><span>Requests</span><small><i class="legend request"></i>Throughput <i class="legend failure"></i>Failures</small></div><strong id="requests-chart-value">—</strong></div><div class="chart-plot"></div></article>
-        <article class="chart" id="bandwidth-chart"><div class="chart-head"><div><span>Response bandwidth</span><small>Bytes returned to visitors</small></div><strong id="bandwidth-chart-value">—</strong></div><div class="chart-plot"></div></article>
-        <article class="chart" id="tunnel-chart"><div class="chart-head"><div><span>Connected tunnels</span><small>Concurrent client sessions</small></div><strong id="tunnel-chart-value">—</strong></div><div class="chart-plot"></div></article>
-        <article class="chart" id="cpu-chart"><div class="chart-head"><div><span>Process CPU</span><small>Share of Go runtime capacity</small></div><strong id="cpu-chart-value">—</strong></div><div class="chart-plot"></div></article>
+      <div class="topbar-actions">
+        <span class="live-status"><span class="dot" data-connection-dot></span><span id="live-label">Connecting</span></span>
+        <button id="refresh" class="button button-outline" type="button">
+          <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>Refresh
+        </button>
       </div>
-    </section>
+    </header>
 
-    <div class="data-section operations-grid">
-      <section class="resource-pane" aria-labelledby="resources-title">
-        <div class="section-heading compact"><div><p class="eyebrow">Runtime</p><h2 id="resources-title">System resources</h2></div><span id="go-version" class="muted"></span></div>
-        <div class="resource-list">
-          <div><span>Go heap</span><strong id="resource-heap">—</strong></div>
-          <div><span>Runtime reserved</span><strong id="resource-runtime">—</strong></div>
-          <div><span>Goroutines</span><strong id="resource-goroutines">—</strong></div>
-          <div><span>GC cycles</span><strong id="resource-gc">—</strong></div>
-          <div><span>SQLite + WAL</span><strong id="resource-database">—</strong></div>
-          <div><span>Disk available</span><strong id="resource-disk">—</strong></div>
-          <div><span>CPU capacity</span><strong id="resource-cpus">—</strong></div>
-          <div><span>Reservations</span><strong id="metric-reservations">—</strong></div>
+    <main class="workspace" id="workspace" tabindex="-1">
+      <p class="notice notice-error" id="connection-error" role="status" hidden></p>
+
+      <section id="view-overview" data-view="overview" aria-labelledby="overview-title">
+        <div class="page-heading">
+          <div><h1 id="overview-title" tabindex="-1">Relay overview</h1><p class="page-subtitle"><code id="base-domain">—</code></p></div>
+          <div class="segmented" role="group" aria-label="Overview time range" data-range-controls>
+            <button type="button" data-range="5" aria-pressed="false">5m</button>
+            <button type="button" data-range="15" aria-pressed="false">15m</button>
+            <button type="button" data-range="30" aria-pressed="true">30m</button>
+          </div>
+        </div>
+
+        <div class="metric-grid" aria-label="Relay metrics">
+          <article class="card kpi"><span class="kpi-label">Active tunnels</span><span class="kpi-icon"><svg class="icon" aria-hidden="true"><use href="#i-nodes"/></svg></span><strong id="metric-active">—</strong><span class="muted" id="metric-reservations">Reserved domains</span></article>
+          <article class="card kpi"><span class="kpi-label">Completed requests</span><span class="kpi-icon"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg></span><strong id="metric-requests">—</strong><span class="muted" id="metric-request-detail">Over window</span></article>
+          <article class="card kpi"><span class="kpi-label">Proxy failures</span><span class="kpi-icon"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg></span><strong id="metric-failures">—</strong><span class="muted" id="metric-failure-detail">Over window</span></article>
+          <article class="card kpi"><span class="kpi-label">Data sent</span><span class="kpi-icon"><svg class="icon" aria-hidden="true"><use href="#i-data"/></svg></span><strong id="metric-data">—</strong><span class="muted">Response bodies over window</span></article>
+        </div>
+
+        <div class="overview-grid">
+          <section class="card chart-card" aria-labelledby="overview-traffic-title">
+            <div class="card-heading">
+              <h2 id="overview-traffic-title">Request traffic</h2>
+              <div class="segmented segmented-small" role="group" aria-label="Traffic chart series" id="overview-series">
+                <button type="button" data-series="requests" aria-pressed="true">Requests</button>
+                <button type="button" data-series="bandwidth" aria-pressed="false">Bandwidth</button>
+              </div>
+            </div>
+            <div class="chart" id="overview-chart"></div>
+            <div class="chart-legend" id="overview-legend"></div>
+          </section>
+
+          <section class="card health-card" aria-labelledby="relay-health-title">
+            <div class="card-heading"><h2 id="relay-health-title">Relay health</h2></div>
+            <div class="topology" role="img" aria-label="Tunnel path from client through the relay to the origin">
+              <div class="topology-node"><span><svg class="icon" aria-hidden="true"><use href="#i-client"/></svg></span><small>Client</small></div>
+              <div class="topology-line"><i></i></div>
+              <div class="topology-node"><span><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg><i class="dot" data-connection-dot></i></span><small>Relay</small></div>
+              <div class="topology-line"><i></i></div>
+              <div class="topology-node"><span><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg></span><small>Origin</small></div>
+            </div>
+            <dl class="health-list">
+              <div><dt><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>Server</dt><dd id="relay-status">—</dd></div>
+              <div><dt><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>Certificate</dt><dd><a class="state-chip" href="#dns" id="relay-certificate">—</a></dd></div>
+              <div><dt><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>Uptime</dt><dd id="relay-uptime">—</dd></div>
+            </dl>
+          </section>
+        </div>
+
+        <section class="card table-card" aria-labelledby="overview-tunnels-title">
+          <div class="card-heading"><h2 id="overview-tunnels-title">Active tunnels</h2><a class="text-action" href="#tunnels">Manage tunnels <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a></div>
+          <div class="table-wrap">
+            <table><thead><tr><th scope="col">Domain</th><th scope="col">Client address</th><th scope="col">Connected</th></tr></thead><tbody id="overview-tunnels"></tbody></table>
+            <p class="empty" id="overview-tunnels-empty">Loading tunnels…</p>
+          </div>
+        </section>
+      </section>
+
+      <section id="view-traffic" data-view="traffic" aria-labelledby="traffic-title" hidden>
+        <div class="page-heading">
+          <div><h1 id="traffic-title" tabindex="-1">Traffic &amp; resources</h1><p class="page-subtitle" id="sample-count">Loading telemetry…</p></div>
+          <div class="segmented" role="group" aria-label="Traffic time range" data-range-controls>
+            <button type="button" data-range="5" aria-pressed="false">5m</button>
+            <button type="button" data-range="15" aria-pressed="false">15m</button>
+            <button type="button" data-range="30" aria-pressed="true">30m</button>
+          </div>
+        </div>
+
+        <div class="metric-grid" aria-label="Traffic over selected window">
+          <article class="card kpi"><span class="kpi-label">Average completion rate</span><span class="kpi-icon"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg></span><strong id="traffic-average">—</strong><span class="muted">Completed requests per second</span></article>
+          <article class="card kpi"><span class="kpi-label">Peak completion rate</span><span class="kpi-icon"><svg class="icon" aria-hidden="true"><use href="#i-traffic"/></svg></span><strong id="traffic-peak">—</strong><span class="muted">Highest sample</span></article>
+          <article class="card kpi"><span class="kpi-label">Proxy failure rate</span><span class="kpi-icon"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg></span><strong id="traffic-failures">—</strong><span class="muted">Share of completed requests</span></article>
+          <article class="card kpi"><span class="kpi-label">Peak bandwidth</span><span class="kpi-icon"><svg class="icon" aria-hidden="true"><use href="#i-data"/></svg></span><strong id="traffic-bandwidth">—</strong><span class="muted">Response bytes per second</span></article>
+        </div>
+
+        <div class="analytics-grid">
+          <section class="card chart-card"><div class="card-heading"><h2>Requests &amp; failures</h2><span class="value-caption" id="requests-latest">—</span></div><div class="chart" id="requests-chart"></div><div class="chart-legend" id="requests-legend"></div></section>
+          <section class="card chart-card"><div class="card-heading"><h2>Response bandwidth</h2><span class="value-caption" id="bandwidth-latest">—</span></div><div class="chart" id="bandwidth-chart"></div><div class="chart-legend" id="bandwidth-legend"></div></section>
+          <section class="card chart-card"><div class="card-heading"><h2>Connected tunnels</h2><span class="value-caption" id="tunnels-latest">—</span></div><div class="chart" id="tunnels-chart"></div><div class="chart-legend" id="tunnels-legend"></div></section>
+          <section class="card chart-card">
+            <div class="card-heading"><h2>Go runtime</h2>
+              <div class="segmented segmented-small" role="group" aria-label="Runtime chart series" id="runtime-series">
+                <button type="button" data-series="cpu" aria-pressed="true">CPU</button><button type="button" data-series="memory" aria-pressed="false">Heap</button><button type="button" data-series="goroutines" aria-pressed="false">Goroutines</button>
+              </div>
+            </div>
+            <div class="chart" id="runtime-chart"></div><div class="chart-legend" id="runtime-legend"></div>
+          </section>
+        </div>
+
+        <section class="card resource-card" aria-labelledby="system-title">
+          <div class="card-heading"><h2 id="system-title">System resources</h2><code class="muted" id="go-version">—</code></div>
+          <dl class="details-grid">
+            <div><dt>Logical CPUs</dt><dd id="resource-cpus">—</dd></div><div><dt>Go heap</dt><dd id="resource-heap">—</dd></div>
+            <div><dt>Runtime reserved</dt><dd id="resource-runtime">—</dd></div><div><dt>Goroutines</dt><dd id="resource-goroutines">—</dd></div>
+            <div><dt>GC cycles</dt><dd id="resource-gc">—</dd></div><div><dt>SQLite + WAL</dt><dd id="resource-database">—</dd></div>
+            <div><dt>Disk available</dt><dd id="resource-disk">—</dd></div><div><dt>Total connections</dt><dd id="resource-connections">—</dd></div>
+          </dl>
+        </section>
+      </section>
+
+      <section id="view-tunnels" data-view="tunnels" aria-labelledby="tunnels-title" hidden>
+        <div class="page-heading"><div><h1 id="tunnels-title" tabindex="-1">Tunnels</h1><p class="page-subtitle">Active QUIC tunnels and domain reservations on this relay.</p></div><span class="state-chip" id="tunnel-count">—</span></div>
+        <section class="card table-card" aria-labelledby="active-title">
+          <div class="card-heading"><h2 id="active-title">Active tunnels</h2></div>
+          <div class="table-wrap">
+            <table><thead><tr><th scope="col">Domain</th><th scope="col">Client address</th><th scope="col">Connected</th></tr></thead><tbody id="tunnel-rows"></tbody></table>
+            <p class="empty" id="tunnels-empty">Loading tunnels…</p>
+          </div>
+        </section>
+        <section class="card table-card" aria-labelledby="reservations-title">
+          <div class="card-heading">
+            <h2 id="reservations-title">Domain reservations</h2>
+            <form id="reservation-form" class="inline-form">
+              <label class="sr-only" for="reservation-prefix">Domain prefix</label>
+              <div class="input-icon"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="reservation-prefix" maxlength="63" placeholder="Domain prefix"></div>
+              <button type="submit" class="button button-primary">Find domains</button>
+            </form>
+          </div>
+          <div class="table-wrap">
+            <table><thead><tr><th scope="col">Domain</th><th scope="col">Status</th><th scope="col">Last connected</th><th scope="col">Actions</th></tr></thead><tbody id="reservation-rows"></tbody></table>
+            <p id="reservations-empty" class="empty">Loading reservations…</p>
+          </div>
+          <p class="table-note">Showing up to 100 matches. Release an offline reservation to make its name available again.</p>
+        </section>
+      </section>
+
+      <section id="view-access" data-view="access" aria-labelledby="access-title" hidden>
+        <div class="page-heading"><div><h1 id="access-title" tabindex="-1">Access</h1><p class="page-subtitle">Manage the credentials clients use to connect to the relay.</p></div></div>
+        <div class="access-grid" aria-label="Client credentials">
+          <article class="card kpi"><span class="kpi-label">Managed tokens</span><span class="kpi-icon"><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg></span><strong id="access-managed">—</strong><span class="muted">Issued through the dashboard or CLI</span></article>
+          <article class="card kpi"><span class="kpi-label">Bootstrap tokens</span><span class="kpi-icon"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg></span><strong id="access-bootstrap">—</strong><span class="muted">Set in the relay configuration</span></article>
+        </div>
+        <section class="card table-card" aria-labelledby="tokens-title">
+          <div class="card-heading">
+            <h2 id="tokens-title">Client tokens</h2>
+            <form id="token-form" class="inline-form">
+              <label class="sr-only" for="token-label">Token label</label><input id="token-label" maxlength="80" placeholder="Token label" required>
+              <button type="submit" class="button button-primary">Create token</button>
+            </form>
+          </div>
+          <div class="table-wrap">
+            <table><thead><tr><th scope="col">Label</th><th scope="col">Prefix</th><th scope="col">Created</th><th scope="col">Last used</th><th scope="col">Actions</th></tr></thead><tbody id="token-rows"></tbody></table>
+            <p id="tokens-empty" class="empty">Loading tokens…</p>
+          </div>
+          <p id="tokens-error" class="notice notice-error" role="status" hidden></p>
+          <p class="table-note">Copy a new token when it appears. Revoking a token disconnects its active tunnels.</p>
+        </section>
+      </section>
+
+      <section id="view-dns" data-view="dns" aria-labelledby="dns-title" hidden>
+        <div class="page-heading"><div><h1 id="dns-title" tabindex="-1">DNS &amp; TLS</h1><p class="page-subtitle">Configure tunnel records and inspect the relay’s certificate.</p></div></div>
+        <div class="security-grid">
+          <div class="security-stack">
+            <section class="card settings-card" aria-labelledby="dns-config-title">
+              <div class="card-heading"><h2 id="dns-config-title">DNS configuration</h2></div>
+              <form id="dns-form" class="settings-form">
+                <label for="dns-provider">Provider</label>
+                <select id="dns-provider" disabled><option value="manual">Manual wildcard</option><option value="cloudflare">Cloudflare</option></select>
+                <label for="dns-zone">Zone</label><input id="dns-zone" placeholder="example.com" autocomplete="off" disabled>
+                <label for="dns-target">Server IPv4 or IPv6</label><input id="dns-target" placeholder="203.0.113.10" autocomplete="off" disabled>
+                <p id="dns-manual-help" class="notice form-notice" hidden>Point <code id="dns-wildcard-name">*.&lt;base-domain&gt;</code> and <code id="dns-relay-name">relay.&lt;base-domain&gt;</code> to the server IP with A or AAAA records. Keep the relay record DNS-only so clients can connect over QUIC.</p>
+                <p id="dns-credential" class="notice form-notice" aria-live="polite">Loading saved settings…</p>
+                <div class="form-actions"><button type="submit" class="button button-primary" disabled>Save</button><button id="dns-preview" class="button button-outline" type="button" disabled>Preview records</button><button id="dns-reconcile" class="button button-outline" type="button" disabled>Apply records</button><button id="dns-reload" class="button button-outline" type="button" hidden>Discard edits and reload</button></div>
+              </form>
+            </section>
+            <section class="card table-card" id="dns-plan" aria-labelledby="dns-plan-title" hidden>
+              <div class="card-heading"><h2 id="dns-plan-title">DNS preview</h2><span class="muted" id="dns-plan-zone"></span></div>
+              <div class="table-wrap">
+                <table><thead><tr><th scope="col">Action</th><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Target</th><th scope="col">Proxy</th></tr></thead><tbody id="dns-plan-rows"></tbody></table>
+              </div>
+            </section>
+          </div>
+          <section class="card certificate-card" aria-labelledby="certificate-title">
+            <div class="card-heading"><h2 id="certificate-title">TLS certificate</h2></div>
+            <div class="certificate-banner" id="certificate-banner">
+              <svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>
+              <div><strong id="certificate-badge">Loading certificate…</strong><span id="certificate-expires"></span></div>
+              <span class="state-chip" id="certificate-mode" hidden></span>
+            </div>
+            <dl class="certificate-details">
+              <div><dt>Names</dt><dd><code id="certificate-name">—</code></dd></div>
+              <div><dt>Issuer</dt><dd id="certificate-issuer">—</dd></div>
+              <div><dt>Valid from</dt><dd id="certificate-start">—</dd></div>
+              <div><dt>Renewal window</dt><dd id="certificate-renewal">—</dd></div>
+              <div><dt>Last certificate event</dt><dd id="certificate-event">—</dd></div>
+              <div><dt>Serial</dt><dd><code id="certificate-serial">—</code></dd></div>
+            </dl>
+            <p class="notice notice-error" id="certificate-error" hidden></p>
+          </section>
         </div>
       </section>
-      <section class="certificate-pane" aria-labelledby="certificate-title">
-        <div class="section-heading compact"><div><p class="eyebrow">Transport security</p><h2 id="certificate-title">Certificate</h2></div><span id="certificate-badge" class="status-badge">Checking</span></div>
-        <div class="certificate-subject" id="certificate-name">—</div>
-        <dl class="certificate-details">
-          <div><dt>Issuer</dt><dd id="certificate-issuer">—</dd></div>
-          <div><dt>Mode</dt><dd id="certificate-mode">—</dd></div>
-          <div><dt>Expires</dt><dd id="certificate-expires">—</dd></div>
-          <div><dt>Renewal window</dt><dd id="certificate-renewal">—</dd></div>
-          <div><dt>Last certificate event</dt><dd id="certificate-event">—</dd></div>
-          <div><dt>Serial</dt><dd id="certificate-serial">—</dd></div>
-        </dl>
-        <p id="certificate-error" class="certificate-error" hidden></p>
-      </section>
-    </div>
+    </main>
+  </div>
 
-    <section class="data-section" aria-labelledby="tunnels-title">
-      <div class="section-heading compact"><div><p class="eyebrow">Connections</p><h2 id="tunnels-title">Active tunnels</h2></div><span id="base-domain" class="muted"></span></div>
-      <div class="table-wrap">
-        <table><thead><tr><th>Domain</th><th>Remote address</th><th>Connected</th></tr></thead><tbody id="tunnel-rows"></tbody></table>
-        <p id="tunnels-empty" class="empty">No clients are connected.</p>
-      </div>
-    </section>
-
-    <section class="data-section" aria-labelledby="tokens-title">
-      <div class="section-heading compact">
-        <div><p class="eyebrow">Access</p><h2 id="tokens-title">Client tokens</h2></div>
-        <form id="token-form" class="inline-form"><label class="sr-only" for="token-label">Token label</label><input id="token-label" maxlength="80" placeholder="Token label" required><button type="submit">Create token</button></form>
-      </div>
-      <p class="section-note">Generated secrets are displayed once. Revoking a token immediately disconnects its active tunnels.</p>
-      <div class="table-wrap">
-        <table><thead><tr><th>Label</th><th>Prefix</th><th>Created</th><th>Last used</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody id="token-rows"></tbody></table>
-        <p id="tokens-empty" class="empty">No managed tokens yet. Startup tokens are not shown here.</p>
-      </div>
-    </section>
-
-    <section class="data-section" aria-labelledby="reservations-title">
-      <div class="section-heading compact">
-        <h2 id="reservations-title">Domain reservations</h2>
-        <form id="reservation-form" class="inline-form"><label class="sr-only" for="reservation-prefix">Domain prefix</label><input id="reservation-prefix" maxlength="63" placeholder="Domain prefix"><button type="submit" class="button-secondary">Find domains</button></form>
-      </div>
-      <p class="section-note">Filter the first 100 results by prefix. Releasing an offline reservation lets another client claim it.</p>
-      <div class="table-wrap">
-        <table><thead><tr><th>Domain</th><th>Status</th><th>Last connected</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody id="reservation-rows"></tbody></table>
-        <p id="reservations-empty" class="empty">No matching reservations.</p>
-      </div>
-    </section>
-
-    <section class="data-section dns-layout" aria-labelledby="dns-title">
-      <div><p class="eyebrow">Routing</p><h2 id="dns-title">DNS provider</h2><p class="section-note">Point the wildcard at this server and keep the relay DNS-only for QUIC. For Cloudflare, save the zone and server address to preview changes before applying them.</p></div>
-      <form id="dns-form" class="settings-form">
-        <label for="dns-provider">Provider</label>
-        <select id="dns-provider"><option value="manual">Manual wildcard</option><option value="cloudflare">Cloudflare</option></select>
-        <label for="dns-zone">Zone</label>
-        <input id="dns-zone" placeholder="tunnl.at">
-        <label for="dns-target">Server IPv4 or IPv6</label>
-        <input id="dns-target" placeholder="203.0.113.10">
-        <div class="form-actions"><span id="dns-credential" class="muted" aria-live="polite"></span><button type="submit">Save</button><button id="dns-preview" class="button-secondary" type="button" disabled>Preview records</button><button id="dns-reconcile" class="button-secondary" type="button" disabled>Apply records</button></div>
-        <ul id="dns-plan" class="dns-plan" aria-live="polite" hidden></ul>
-      </form>
-    </section>
-  </main>
-
-  <dialog id="secret-dialog">
+  <dialog id="secret-dialog" aria-labelledby="secret-title">
     <form method="dialog" class="dialog-content">
-      <p class="eyebrow">Created successfully</p><h2>Copy this token now</h2><p class="section-note">It cannot be retrieved again after this window closes.</p>
-      <div class="secret-line"><code id="created-secret"></code><button id="copy-secret" type="button">Copy</button></div>
-      <button class="button-secondary dialog-close" value="close">Done</button>
+      <div class="card-heading"><h2 id="secret-title">Client token created</h2><button class="button button-icon" value="close" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+      <p class="muted">Copy this token now. It cannot be retrieved after you close this window.</p>
+      <div class="secret-line"><code id="created-secret"></code><button type="button" class="button button-outline" id="copy-secret">Copy token</button></div>
+      <div class="dialog-actions"><button class="button button-primary" value="done">Done</button></div>
     </form>
   </dialog>
-  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-detail">
+    <form method="dialog" class="dialog-content">
+      <h2 id="confirm-title"></h2>
+      <p class="muted" id="confirm-detail"></p>
+      <div class="dialog-actions"><button class="button button-outline" value="cancel" autofocus>Cancel</button><button class="button button-danger" value="confirm" id="confirm-action"></button></div>
+    </form>
+  </dialog>
+  <div class="toast" id="toast" role="status" hidden></div>
 </body>
 </html>
