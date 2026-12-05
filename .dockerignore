@@ -3,6 +3,8 @@
 .data
 bin
 dist
+**/*_test.go
+internal/admin/telemetry_test.mjs
 **/*.db*
 **/*.pem
 **/*.key
