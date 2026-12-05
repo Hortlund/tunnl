@@ -66,6 +66,7 @@ type MetricSample struct {
 	IntervalSeconds   float64   `json:"interval_seconds"`
 	CompletedRequests uint64    `json:"completed_requests"`
 	FailedRequests    uint64    `json:"failed_requests"`
+	OriginResponses   uint64    `json:"origin_responses"`
 	ResponseBytes     uint64    `json:"response_bytes"`
 	ActiveTunnels     int       `json:"active_tunnels"`
 	RequestsPerSecond float64   `json:"requests_per_second"`

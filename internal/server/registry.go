@@ -10,11 +10,12 @@ import (
 )
 
 type session struct {
-	domain      string
-	tokenHash   string
-	remote      string
-	connectedAt time.Time
-	conn        *quic.Conn
+	domain                string
+	tokenHash             string
+	remote                string
+	connectedAt           time.Time
+	conn                  *quic.Conn
+	reportsResponseSource bool
 }
 
 type sessionInfo struct {
@@ -50,14 +51,15 @@ func (r *registry) unregister(value *session) {
 	r.mu.Unlock()
 }
 
-func (r *registry) open(ctx context.Context, domain string) (*quic.Stream, error) {
+func (r *registry) open(ctx context.Context, domain string) (*quic.Stream, bool, error) {
 	r.mu.RLock()
 	value := r.sessions[domain]
 	r.mu.RUnlock()
 	if value == nil {
-		return nil, errTunnelOffline
+		return nil, false, errTunnelOffline
 	}
-	return value.conn.OpenStreamSync(ctx)
+	stream, err := value.conn.OpenStreamSync(ctx)
+	return stream, value.reportsResponseSource, err
 }
 
 func (r *registry) count() int {

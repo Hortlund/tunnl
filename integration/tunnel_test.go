@@ -192,6 +192,111 @@ func TestHTTPForwardingAndStableReservation(t *testing.T) {
 	}
 }
 
+func TestTunnelOriginResponseMetrics(t *testing.T) {
+	t.Parallel()
+	const originHeader = "Tunnl-Origin-Response"
+	target := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set(originHeader, "app-defined-value")
+		http.Error(writer, "origin sent Bad Gateway", http.StatusBadGateway)
+	}))
+	defer target.Close()
+
+	httpAddr, quicAddr := freeTCPAddr(t), freeUDPAddr(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	const token = "integration-secret"
+	service, err := server.New(server.Config{
+		HTTPAddr: httpAddr, QUICAddr: quicAddr, BaseDomain: "tunnl.test",
+		Database: filepath.Join(t.TempDir(), "tunnl.db"), AuthTokens: []string{token}, Logger: logger,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	serverErrors := make(chan error, 1)
+	go func() { serverErrors <- service.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-serverErrors; err != nil {
+			t.Errorf("server shutdown: %v", err)
+		}
+	}()
+	waitForHealth(t, httpAddr)
+
+	ready := make(chan protocol.Welcome, 1)
+	tunnel, err := client.New(client.Config{
+		Server: quicAddr, Token: token, Domain: "response-source", Target: targetURL(t, target.URL),
+		InsecureSkipVerify: true, DisableState: true, Logger: logger,
+		OnReady: func(welcome protocol.Welcome) { ready <- welcome },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientErrors := make(chan error, 1)
+	go func() { clientErrors <- tunnel.Run(ctx) }()
+	select {
+	case welcome := <-ready:
+		if !welcome.ResponseSource {
+			t.Fatal("origin response metadata was not negotiated")
+		}
+	case err := <-clientErrors:
+		t.Fatalf("client stopped before ready: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	fetch := func(wantBody, wantHeader string) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+httpAddr, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Host = "response-source.tunnl.test"
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		if got := response.Header.Get(originHeader); got != wantHeader {
+			t.Errorf("public response header = %q, want %q", got, wantHeader)
+		}
+		body, err := io.ReadAll(response.Body)
+		if err != nil || response.StatusCode != http.StatusBadGateway || strings.TrimSpace(string(body)) != wantBody {
+			t.Fatalf("status=%d body=%q read error=%v", response.StatusCode, body, err)
+		}
+	}
+	fetch("origin sent Bad Gateway", "app-defined-value")
+	target.Close()
+	fetch("local service unavailable", "")
+
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		metrics, err := service.Metrics(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var completed, failures, origins uint64
+		for _, sample := range metrics.Samples {
+			completed += sample.CompletedRequests
+			failures += sample.FailedRequests
+			origins += sample.OriginResponses
+		}
+		if completed >= 2 {
+			if completed != 2 || failures != 0 || origins != 1 {
+				t.Fatalf("telemetry reported %d completions, %d relay failures, %d app responses", completed, failures, origins)
+			}
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("relay did not sample both responses")
+		case <-ticker.C:
+		}
+	}
+}
+
 func TestHeartbeatTimeoutDisconnectsClient(t *testing.T) {
 	httpAddr := freeTCPAddr(t)
 	quicAddr := freeUDPAddr(t)

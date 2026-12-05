@@ -42,6 +42,59 @@ export function formatPercent(value) {
   return `${value.toFixed(1)}%`;
 }
 
+export function hasNewOriginResponses(previousSamples, { samples, sample_interval_seconds: sampleInterval }) {
+  const lastSeen = previousSamples?.at(-1)?.timestamp;
+  if (!lastSeen || !samples?.length) return false;
+  const previousIndex = samples.findLastIndex((sample) => sample.timestamp === lastSeen);
+  if (previousIndex < 0) return false;
+  const recentSeconds = 2 * sampleInterval;
+  let age = 0;
+  for (let index = samples.length - 1; index > previousIndex && age < recentSeconds; index--) {
+    const sample = samples[index];
+    if (sample.interval_seconds <= recentSeconds && sample.origin_responses > 0) return true;
+    age += sample.interval_seconds;
+  }
+  return false;
+}
+
+export function createFlowPlayback(element, scheduler = window) {
+  let timer;
+  let frame;
+  let queued = false;
+
+  function play() {
+    if (timer !== undefined || frame !== undefined) {
+      queued = true;
+      return;
+    }
+    element.classList.add('flow-moving');
+    timer = scheduler.setTimeout(() => {
+      timer = undefined;
+      element.classList.remove('flow-moving');
+      if (!queued) return;
+      queued = false;
+      // Leave one rendered frame without the class so the next CSS animation starts from the beginning.
+      frame = scheduler.requestAnimationFrame(() => {
+        frame = scheduler.requestAnimationFrame(() => {
+          frame = undefined;
+          play();
+        });
+      });
+    }, 2500);
+  }
+
+  function stop() {
+    scheduler.clearTimeout(timer);
+    scheduler.cancelAnimationFrame(frame);
+    timer = undefined;
+    frame = undefined;
+    queued = false;
+    element.classList.remove('flow-moving');
+  }
+
+  return { play, stop };
+}
+
 export function summarizeWindow(metrics, minutes) {
   const history = metrics?.samples || [];
   if (!history.length) return null;

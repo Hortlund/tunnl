@@ -1,9 +1,11 @@
-import { chartSeries, formatBytes, formatCount, formatDuration, formatNumber, formatPercent, formatTime, renderChart, summarizeWindow } from './telemetry.js';
+import { chartSeries, createFlowPlayback, formatBytes, formatCount, formatDuration, formatNumber, formatPercent, formatTime, hasNewOriginResponses, renderChart, summarizeWindow } from './telemetry.js';
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const text = (id, value) => { document.getElementById(id).textContent = value; };
 const csrf = $('meta[name="csrf-token"]').content;
+const relayFlow = $('#relay-flow');
+const flowPlayback = createFlowPlayback(relayFlow);
 const pages = { overview: 'Overview', traffic: 'Traffic', tunnels: 'Tunnels', access: 'Access', dns: 'DNS & TLS' };
 
 let page = 'overview';
@@ -73,6 +75,7 @@ function focusPageHeading() {
 function showPage(moveFocus = false) {
   const route = location.hash.slice(1);
   page = Object.hasOwn(pages, route) ? route : 'overview';
+  if (page !== 'overview') flowPlayback.stop();
   for (const section of $$('[data-view]')) section.hidden = section.dataset.view !== page;
   for (const link of $$('[data-page]')) {
     if (link.dataset.page === page) link.setAttribute('aria-current', 'page');
@@ -129,12 +132,14 @@ function confirmAction(title, detail, action) {
   });
 }
 
-function updateConnection(online) {
+function updateConnection(online, activeTunnels) {
   for (const indicator of $$('[data-connection-dot]')) indicator.dataset.state = online ? 'online' : 'offline';
   text('sidebar-status', online ? 'Relay online' : 'Relay unreachable');
   text('live-label', online ? 'Live' : 'Offline');
   text('relay-status', online ? 'Online' : 'Unreachable');
   $('#relay-status').dataset.state = online ? 'online' : 'offline';
+  relayFlow.dataset.state = !online ? 'offline' : activeTunnels > 0 ? 'connected' : 'idle';
+  text('flow-status', !online ? 'Tunnel status unavailable' : activeTunnels > 0 ? 'QUIC connected' : 'No tunnel clients connected');
 }
 
 function renderRefreshNotice() {
@@ -260,22 +265,27 @@ function renderTelemetry() {
 }
 
 const refreshStatus = sharePending(async () => {
+  let activeTunnels;
   try {
-    renderStatus(await api('/api/v1/status'));
+    const data = await api('/api/v1/status');
+    renderStatus(data);
+    activeTunnels = data.active_tunnels;
     statusUnavailable = false;
   } catch (error) {
     statusUnavailable = true;
     throw error;
   } finally {
-    updateConnection(!statusUnavailable);
+    updateConnection(!statusUnavailable, activeTunnels);
     renderRefreshNotice();
   }
 });
 
 const refreshTelemetry = sharePending(async () => {
   try {
+    const previousSamples = metrics?.samples;
     metrics = await api('/api/v1/metrics');
     telemetryUnavailable = false;
+    if (page === 'overview' && !document.hidden && hasNewOriginResponses(previousSamples, metrics)) flowPlayback.play();
     scheduleCharts();
   } catch (error) {
     telemetryUnavailable = true;
@@ -639,6 +649,9 @@ $('.skip-link').addEventListener('click', (event) => {
   focusPageHeading();
 });
 window.addEventListener('hashchange', () => showPage(true));
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) flowPlayback.stop();
+});
 const chartSizes = new ResizeObserver(scheduleCharts);
 for (const chart of $$('.chart')) chartSizes.observe(chart);
 

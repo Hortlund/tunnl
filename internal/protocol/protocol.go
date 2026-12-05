@@ -36,19 +36,57 @@ func (r *ControlReader) Decode(value any) error {
 }
 
 type Hello struct {
-	Version int    `json:"version"`
-	Token   string `json:"token"`
-	Domain  string `json:"domain,omitempty"`
-	Mode    string `json:"mode"`
+	Version        int    `json:"version"`
+	Token          string `json:"token"`
+	Domain         string `json:"domain,omitempty"`
+	Mode           string `json:"mode"`
+	ResponseSource bool   `json:"response_source,omitempty"`
 }
 
 type Welcome struct {
-	OK     bool   `json:"ok"`
-	Error  string `json:"error,omitempty"`
-	Domain string `json:"domain,omitempty"`
-	URL    string `json:"url,omitempty"`
+	OK             bool   `json:"ok"`
+	Error          string `json:"error,omitempty"`
+	Domain         string `json:"domain,omitempty"`
+	URL            string `json:"url,omitempty"`
+	ResponseSource bool   `json:"response_source,omitempty"`
 }
 
 type Control struct {
 	Type string `json:"type"`
+}
+
+// WriteHello drops the optional response source capability if the legacy frame budget requires it.
+func WriteHello(stream io.Writer, hello Hello) error {
+	frame, err := json.Marshal(hello)
+	if err == nil && len(frame) > maxFrameBytes && hello.ResponseSource {
+		hello.ResponseSource = false
+		frame, err = json.Marshal(hello)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = stream.Write(append(frame, '\n'))
+	return err
+}
+
+// WriteResponseSource writes the negotiated one-byte prefix before the HTTP response.
+func WriteResponseSource(stream io.Writer, fromOrigin bool) error {
+	var prefix [1]byte
+	if fromOrigin {
+		prefix[0] = 1
+	}
+	_, err := stream.Write(prefix[:])
+	return err
+}
+
+func ReadResponseSource(stream io.Reader) (bool, error) {
+	var prefix [1]byte
+	_, err := io.ReadFull(stream, prefix[:])
+	if err != nil {
+		return false, err
+	}
+	if prefix[0] > 1 {
+		return false, errors.New("invalid tunnel response source")
+	}
+	return prefix[0] == 1, nil
 }

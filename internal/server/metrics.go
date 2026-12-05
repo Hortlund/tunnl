@@ -16,25 +16,27 @@ const (
 )
 
 type metrics struct {
-	startedAt          time.Time
-	totalConnections   atomic.Uint64
-	totalRequests      atomic.Uint64
-	successfulRequests atomic.Uint64
-	failedRequests     atomic.Uint64
-	responseBytes      atomic.Uint64
-	mu                 sync.RWMutex
-	history            []admin.MetricSample
-	previous           metricCounters
+	startedAt        time.Time
+	totalConnections atomic.Uint64
+	totalRequests    atomic.Uint64
+	originResponses  atomic.Uint64
+	otherResponses   atomic.Uint64
+	failedRequests   atomic.Uint64
+	responseBytes    atomic.Uint64
+	mu               sync.RWMutex
+	history          []admin.MetricSample
+	previous         metricCounters
 }
 
 type metricCounters struct {
-	at        time.Time
-	requests  uint64
-	successes uint64
-	failures  uint64
-	bytes     uint64
-	totalCPU  float64
-	idleCPU   float64
+	at              time.Time
+	requests        uint64
+	originResponses uint64
+	otherResponses  uint64
+	failures        uint64
+	bytes           uint64
+	totalCPU        float64
+	idleCPU         float64
 }
 
 type runtimeSnapshot struct {
@@ -54,13 +56,14 @@ func (m *metrics) sample(activeTunnels int) admin.MetricSample {
 
 func (m *metrics) record(now time.Time, activeTunnels int, runtimeValue runtimeSnapshot) admin.MetricSample {
 	current := metricCounters{
-		at:        now,
-		requests:  m.totalRequests.Load(),
-		successes: m.successfulRequests.Load(),
-		failures:  m.failedRequests.Load(),
-		bytes:     m.responseBytes.Load(),
-		totalCPU:  runtimeValue.totalCPU,
-		idleCPU:   runtimeValue.idleCPU,
+		at:              now,
+		requests:        m.totalRequests.Load(),
+		originResponses: m.originResponses.Load(),
+		otherResponses:  m.otherResponses.Load(),
+		failures:        m.failedRequests.Load(),
+		bytes:           m.responseBytes.Load(),
+		totalCPU:        runtimeValue.totalCPU,
+		idleCPU:         runtimeValue.idleCPU,
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -73,7 +76,8 @@ func (m *metrics) record(now time.Time, activeTunnels int, runtimeValue runtimeS
 		}
 		value.IntervalSeconds = elapsed
 		value.FailedRequests = current.failures - m.previous.failures
-		value.CompletedRequests = current.successes - m.previous.successes + value.FailedRequests
+		value.OriginResponses = current.originResponses - m.previous.originResponses
+		value.CompletedRequests = value.OriginResponses + (current.otherResponses - m.previous.otherResponses) + value.FailedRequests
 		value.ResponseBytes = current.bytes - m.previous.bytes
 		value.RequestsPerSecond = float64(current.requests-m.previous.requests) / elapsed
 		value.FailuresPerSecond = float64(value.FailedRequests) / elapsed

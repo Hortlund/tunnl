@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { formatBytes, formatCount, summarizeWindow } from './web/telemetry.js';
+import { createFlowPlayback, formatBytes, formatCount, hasNewOriginResponses, summarizeWindow } from './web/telemetry.js';
 
 function sample(seconds, interval, completed = 0, failures = 0, bytes = 0) {
   return {
@@ -50,4 +50,96 @@ test('preserves bandwidth readings below one byte per second', () => {
   const number = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 2 });
   assert.equal(formatBytes(summary.peakBandwidth), `${number.format(0.4)} B`);
   assert.equal(formatBytes(0), '0 B');
+});
+
+test('finds origin responses before the newest sample in a refresh', () => {
+  const baseline = [sample(0, 0)];
+  const response = { ...sample(5, 5, 1), origin_responses: 1 };
+  const idle = sample(10, 5);
+  const next = [...baseline, response, idle];
+  const metrics = { samples: next, sample_interval_seconds: 5 };
+  assert.equal(hasNewOriginResponses(baseline, metrics), true);
+  assert.equal(hasNewOriginResponses(next, metrics), false);
+});
+
+test('skips client-generated responses and samples without origin metadata', () => {
+  const baseline = [sample(0, 0)];
+  const gatewayResponse = { ...sample(5, 5, 1), origin_responses: 0 };
+  const unknownResponse = sample(10, 5, 1);
+  const metrics = { samples: [...baseline, gatewayResponse, unknownResponse], sample_interval_seconds: 5 };
+  assert.equal(hasNewOriginResponses(baseline, metrics), false);
+});
+
+test('does not replay history when establishing a sampling baseline', () => {
+  const samples = [{ ...sample(5, 5, 1), origin_responses: 1 }];
+  const metrics = { samples, sample_interval_seconds: 5 };
+  assert.equal(hasNewOriginResponses(undefined, metrics), false);
+  assert.equal(hasNewOriginResponses([sample(0, 0)], metrics), false);
+});
+
+test('skips old traffic after a long gap and preserves the chart totals', () => {
+  const baseline = [sample(0, 0)];
+  const oldTraffic = { ...sample(5, 5, 1), origin_responses: 1 };
+  const idleSamples = Array.from({ length: 179 }, (_, index) => sample(10 + index * 5, 5));
+  const samples = [...baseline, oldTraffic, ...idleSamples];
+  const metrics = { samples, sample_interval_seconds: 5 };
+  assert.equal(hasNewOriginResponses(baseline, metrics), false);
+  assert.equal(summarizeWindow(metrics, 30).completed, 1);
+});
+
+test('does not animate a single interval that spans a long sampling gap', () => {
+  const baseline = [sample(0, 0)];
+  const delayedTraffic = { ...sample(900, 900, 1), origin_responses: 1 };
+  const metrics = { samples: [...baseline, delayedTraffic], sample_interval_seconds: 5 };
+  assert.equal(hasNewOriginResponses(baseline, metrics), false);
+});
+
+function playbackFixture() {
+  const scheduled = new Map();
+  let nextID = 0;
+  const add = (callback) => {
+    scheduled.set(++nextID, callback);
+    return nextID;
+  };
+  const clear = (id) => scheduled.delete(id);
+  const advance = () => {
+    const callbacks = [...scheduled.values()];
+    scheduled.clear();
+    for (const callback of callbacks) callback();
+  };
+  const classList = new Set();
+  classList.remove = classList.delete.bind(classList);
+  const playback = createFlowPlayback({ classList }, {
+    setTimeout: add, clearTimeout: clear,
+    requestAnimationFrame: add, cancelAnimationFrame: clear,
+  });
+  return { playback, playing: () => classList.has('flow-moving'), advance };
+}
+
+test('plays one pending pulse after the current pulse ends', () => {
+  const { playback, playing, advance } = playbackFixture();
+  playback.play();
+  playback.play();
+  playback.play();
+  assert.equal(playing(), true);
+  advance();
+  assert.equal(playing(), false);
+  advance();
+  assert.equal(playing(), false);
+  advance();
+  assert.equal(playing(), true);
+  advance();
+  advance();
+  assert.equal(playing(), false);
+});
+
+test('clears a pending pulse when the overview is hidden', () => {
+  const { playback, playing, advance } = playbackFixture();
+  playback.play();
+  playback.play();
+  advance();
+  playback.stop();
+  advance();
+  advance();
+  assert.equal(playing(), false);
 });
