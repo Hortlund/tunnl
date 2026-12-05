@@ -8,3 +8,7 @@
 *.key
 .DS_Store
 .env
+/.env.*
+/deploy/.env.*
+!/deploy/.env.example
+/deploy/certs/

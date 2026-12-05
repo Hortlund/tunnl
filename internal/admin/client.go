@@ -30,7 +30,7 @@ func NewClient(baseURL, token string) (*Client, error) {
 	if token == "" {
 		return nil, errors.New("admin token is required")
 	}
-	return &Client{baseURL: parsed.String(), token: token, http: &http.Client{Timeout: 15 * time.Second}}, nil
+	return &Client{baseURL: parsed.String(), token: token, http: &http.Client{Timeout: 30 * time.Second}}, nil
 }
 
 func (c *Client) Status(ctx context.Context) (Status, error) {
@@ -61,6 +61,16 @@ func (c *Client) RevokeToken(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, "/api/v1/tokens/"+url.PathEscape(id), nil, nil)
 }
 
+func (c *Client) Reservations(ctx context.Context, prefix string) ([]Reservation, error) {
+	var result []Reservation
+	err := c.do(ctx, http.MethodGet, "/api/v1/reservations?prefix="+url.QueryEscape(prefix), nil, &result)
+	return result, err
+}
+
+func (c *Client) ReleaseReservation(ctx context.Context, domain string) error {
+	return c.do(ctx, http.MethodDelete, "/api/v1/reservations/"+url.PathEscape(domain), nil, nil)
+}
+
 func (c *Client) DNS(ctx context.Context) (DNSConfig, error) {
 	var result DNSConfig
 	err := c.do(ctx, http.MethodGet, "/api/v1/dns", nil, &result)
@@ -73,9 +83,15 @@ func (c *Client) SetDNS(ctx context.Context, config DNSConfig) (DNSConfig, error
 	return result, err
 }
 
-func (c *Client) ReconcileDNS(ctx context.Context) (OperationResult, error) {
+func (c *Client) ReconcileDNS(ctx context.Context, revision string) (OperationResult, error) {
 	var result OperationResult
-	err := c.do(ctx, http.MethodPost, "/api/v1/dns/reconcile", struct{}{}, &result)
+	err := c.do(ctx, http.MethodPost, "/api/v1/dns/reconcile", DNSReconcileRequest{Revision: revision}, &result)
+	return result, err
+}
+
+func (c *Client) PlanDNS(ctx context.Context) (DNSPlan, error) {
+	var result DNSPlan
+	err := c.do(ctx, http.MethodGet, "/api/v1/dns/plan", nil, &result)
 	return result, err
 }
 
@@ -104,6 +120,12 @@ func (c *Client) do(ctx context.Context, method, path string, body, result any) 
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		message, _ := io.ReadAll(io.LimitReader(response.Body, 8<<10))
+		var result struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(message, &result) == nil && result.Error != "" {
+			return fmt.Errorf("admin API returned %s: %s", response.Status, result.Error)
+		}
 		return fmt.Errorf("admin API returned %s: %s", response.Status, strings.TrimSpace(string(message)))
 	}
 	if result == nil || response.StatusCode == http.StatusNoContent {

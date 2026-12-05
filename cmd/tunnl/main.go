@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,7 +12,6 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -22,6 +22,9 @@ import (
 
 func main() {
 	if err := run(); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
 		fmt.Fprintln(os.Stderr, "tunnl:", err)
 		os.Exit(1)
 	}
@@ -41,6 +44,8 @@ func run() error {
 	token := flags.String("token", os.Getenv("TUNNL_TOKEN"), "authentication token (or TUNNL_TOKEN)")
 	hostHeader := flags.String("host-header", "", "Host header sent to the local service")
 	insecure := flags.Bool("insecure", false, "allow an untrusted relay certificate (development only)")
+	caFile := flags.String("ca-cert", os.Getenv("TUNNL_CA_CERT"), "PEM file containing trusted relay CA certificates for staging or private PKI")
+	noState := flags.Bool("no-state", false, "skip reading or saving automatic domain assignments")
 	responseHeaderTimeout := flags.Duration("response-header-timeout", envDuration("TUNNL_RESPONSE_HEADER_TIMEOUT", 0), "maximum wait for local response headers (0 disables)")
 	showVersion := flags.Bool("version", false, "print version information")
 	if err := flags.Parse(args); err != nil {
@@ -49,6 +54,20 @@ func run() error {
 	if *showVersion {
 		fmt.Printf("tunnl %s (%s, %s)\n", version.Version, version.Commit, version.Date)
 		return nil
+	}
+	var roots *x509.CertPool
+	if *caFile != "" {
+		if *insecure {
+			return errors.New("--ca-cert and --insecure cannot be used together")
+		}
+		bundle, err := os.ReadFile(*caFile)
+		if err != nil {
+			return fmt.Errorf("read relay CA certificates: %w", err)
+		}
+		roots = x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(bundle) {
+			return errors.New("relay CA file contains no valid PEM certificates")
+		}
 	}
 	if *token == "" {
 		return errors.New("an authentication token is required; set TUNNL_TOKEN or use --token")
@@ -77,11 +96,13 @@ func run() error {
 		Target:                target,
 		HostHeader:            *hostHeader,
 		InsecureSkipVerify:    *insecure,
+		RootCAs:               roots,
+		DisableState:          *noState,
 		ResponseHeaderTimeout: *responseHeaderTimeout,
 		Logger:                logger,
 		OnReady: func(welcome protocol.Welcome) {
 			delay = time.Second
-			fmt.Printf("\n  tunnl connected\n  public: %s\n  target: %s\n\n", welcome.URL, target)
+			fmt.Printf("\n  tunnl connected\n  public: %s\n  target: %s\n\n", welcome.URL, target.Redacted())
 		},
 	}
 
@@ -94,7 +115,7 @@ func run() error {
 		if ctx.Err() != nil || err == nil {
 			return nil
 		}
-		if strings.Contains(err.Error(), "relay rejected tunnel") {
+		if errors.Is(err, client.ErrRejected) {
 			return err
 		}
 		jitter := time.Duration(rand.IntN(500)) * time.Millisecond

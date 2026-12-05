@@ -1,6 +1,7 @@
 package integration_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"io"
@@ -23,6 +24,13 @@ func TestHTTPForwardingAndStableReservation(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("X-Target", "reached")
 		writer.Header().Set("X-Seen-Forwarded-For", request.Header.Get("X-Forwarded-For"))
+		if request.URL.Path == "/events" {
+			writer.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+			_, _ = io.WriteString(writer, "data: ready\n\n")
+			_ = http.NewResponseController(writer).Flush()
+			<-request.Context().Done()
+			return
+		}
 		if request.URL.Path == "/reject-upload" {
 			writer.WriteHeader(http.StatusRequestEntityTooLarge)
 			_, _ = io.WriteString(writer, "rejected")
@@ -121,6 +129,23 @@ func TestHTTPForwardingAndStableReservation(t *testing.T) {
 	}
 	if got := string(healthBody); got != "hello through tunnl: /_tunnl/health" {
 		t.Fatalf("tunnel health path was intercepted: %q", got)
+	}
+	eventsCtx, cancelEvents := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancelEvents()
+	eventsRequest, err := http.NewRequestWithContext(eventsCtx, http.MethodGet, "http://"+httpAddr+"/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventsRequest.Host = "stable-name.tunnl.test"
+	eventsResponse, err := http.DefaultClient.Do(eventsRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstEvent, err := bufio.NewReader(eventsResponse.Body).ReadString('\n')
+	eventsResponse.Body.Close()
+	cancelEvents()
+	if err != nil || firstEvent != "data: ready\n" {
+		t.Fatalf("first streaming event = %q, error = %v", firstEvent, err)
 	}
 
 	uploadCtx, cancelUpload := context.WithTimeout(context.Background(), 5*time.Second)
@@ -283,6 +308,13 @@ func TestManagedTokenConnectsAndRevocationDisconnects(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("managed-token client did not become ready")
 	}
+	reservations, err := service.Reservations(context.Background(), "managed")
+	if err != nil || len(reservations) != 1 || !reservations[0].Connected {
+		t.Fatalf("active reservations = %#v, error = %v", reservations, err)
+	}
+	if err := service.ReleaseReservation(context.Background(), "managed-token"); err == nil {
+		t.Fatal("active reservation was released")
+	}
 	if err := service.RevokeToken(context.Background(), created.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -293,6 +325,13 @@ func TestManagedTokenConnectsAndRevocationDisconnects(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("revocation did not disconnect client")
+	}
+	if err := service.ReleaseReservation(context.Background(), "managed-token"); err != nil {
+		t.Fatal(err)
+	}
+	reservations, err = service.Reservations(context.Background(), "managed")
+	if err != nil || len(reservations) != 0 {
+		t.Fatalf("released reservations = %#v, error = %v", reservations, err)
 	}
 	stopServer()
 	select {
@@ -331,7 +370,7 @@ func waitForHealth(t *testing.T, address string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		response, err := http.Get("http://" + address + "/_tunnl/health")
+		response, err := http.Get("http://" + address + "/_tunnl/ready")
 		if err == nil {
 			response.Body.Close()
 			if response.StatusCode == http.StatusOK {

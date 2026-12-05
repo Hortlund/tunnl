@@ -1,4 +1,4 @@
-.PHONY: build test test-race lint clean
+.PHONY: build test test-race lint smoke clean
 
 build:
 	go build -trimpath -o bin/tunnl ./cmd/tunnl
@@ -12,6 +12,10 @@ test-race:
 
 lint:
 	go vet ./...
+
+smoke:
+	docker build -t tunnl-server:smoke .
+	sh deploy/smoke.sh tunnl-server:smoke
 
 clean:
 	rm -rf bin dist

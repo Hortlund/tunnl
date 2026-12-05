@@ -2,7 +2,10 @@ package dns
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,11 +13,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
 
 const managedComment = "Managed by tunnl"
+
+var ErrStalePlan = errors.New("Cloudflare records changed after the DNS preview")
 
 type Cloudflare struct {
 	token   string
@@ -26,18 +32,59 @@ func NewCloudflare(token string) *Cloudflare {
 	return &Cloudflare{token: token, baseURL: "https://api.cloudflare.com/client/v4", client: &http.Client{Timeout: 20 * time.Second}}
 }
 
-func (c *Cloudflare) Reconcile(ctx context.Context, zone, baseDomain, target string) error {
+func (c *Cloudflare) Reconcile(ctx context.Context, zone, baseDomain, target, revision string) error {
+	plan, err := c.Plan(ctx, zone, baseDomain, target)
+	if err != nil {
+		return err
+	}
+	if revision != plan.Revision {
+		return ErrStalePlan
+	}
+	path := "/zones/" + url.PathEscape(plan.zoneID) + "/dns_records"
+	for _, change := range plan.Changes {
+		if change.Action == "unchanged" {
+			continue
+		}
+		method, recordPath := http.MethodPost, path
+		if change.id != "" {
+			method, recordPath = http.MethodPatch, path+"/"+url.PathEscape(change.id)
+		}
+		body := map[string]any{"type": change.Type, "name": change.Name, "content": change.Target, "ttl": 1, "proxied": change.Proxied, "comment": managedComment}
+		var result envelope[dnsRecord]
+		if err := c.do(ctx, method, recordPath, body, &result); err != nil {
+			return fmt.Errorf("reconcile %s: %w", change.Name, err)
+		}
+	}
+	return nil
+}
+
+type Change struct {
+	Name    string
+	Type    string
+	Target  string
+	Proxied bool
+	Action  string
+	id      string
+}
+
+type Plan struct {
+	Revision string
+	Changes  []Change
+	zoneID   string
+}
+
+func (c *Cloudflare) Plan(ctx context.Context, zone, baseDomain, target string) (Plan, error) {
 	if c.token == "" {
-		return errors.New("TUNNL_CLOUDFLARE_API_TOKEN is not configured")
+		return Plan{}, errors.New("TUNNL_CLOUDFLARE_API_TOKEN is not configured")
 	}
 	zone = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(zone)), ".")
 	baseDomain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(baseDomain)), ".")
 	if zone == "" || (baseDomain != zone && !strings.HasSuffix(baseDomain, "."+zone)) {
-		return errors.New("DNS zone must contain the configured base domain")
+		return Plan{}, errors.New("DNS zone must contain the configured base domain")
 	}
 	ip := net.ParseIP(strings.TrimSpace(target))
 	if ip == nil {
-		return errors.New("DNS target must be a valid IPv4 or IPv6 address")
+		return Plan{}, errors.New("DNS target must be a valid IPv4 or IPv6 address")
 	}
 	recordType := "AAAA"
 	if ip.To4() != nil {
@@ -48,17 +95,32 @@ func (c *Cloudflare) Reconcile(ctx context.Context, zone, baseDomain, target str
 	}
 	zoneID, err := c.zoneID(ctx, zone)
 	if err != nil {
-		return err
+		return Plan{}, err
 	}
-	for _, record := range []struct {
-		name    string
-		proxied bool
-	}{{name: "*." + baseDomain, proxied: true}, {name: "relay." + baseDomain, proxied: false}} {
-		if err := c.upsertRecord(ctx, zoneID, recordType, record.name, target, record.proxied); err != nil {
-			return err
+	changes := []Change{
+		{Name: "*." + baseDomain, Type: recordType, Target: target, Proxied: true, Action: "create"},
+		{Name: "relay." + baseDomain, Type: recordType, Target: target, Action: "create"},
+	}
+	var records []dnsRecord
+	for index := range changes {
+		current, err := c.planRecord(ctx, zoneID, &changes[index])
+		if err != nil {
+			return Plan{}, err
 		}
+		records = append(records, current...)
 	}
-	return nil
+	// Cloudflare can return the same records in a different order between requests.
+	slices.SortFunc(records, func(a, b dnsRecord) int { return cmp.Compare(a.ID, b.ID) })
+	snapshot, err := json.Marshal(struct {
+		ZoneID  string
+		Changes []Change
+		Records []dnsRecord
+	}{zoneID, changes, records})
+	if err != nil {
+		return Plan{}, fmt.Errorf("encode DNS plan: %w", err)
+	}
+	revision := sha256.Sum256(snapshot)
+	return Plan{Revision: hex.EncodeToString(revision[:]), Changes: changes, zoneID: zoneID}, nil
 }
 
 type envelope[T any] struct {
@@ -67,6 +129,9 @@ type envelope[T any] struct {
 	Errors  []struct {
 		Message string `json:"message"`
 	} `json:"errors"`
+	ResultInfo struct {
+		TotalPages int `json:"total_pages"`
+	} `json:"result_info"`
 }
 
 func (c *Cloudflare) zoneID(ctx context.Context, zone string) (string, error) {
@@ -84,38 +149,51 @@ func (c *Cloudflare) zoneID(ctx context.Context, zone string) (string, error) {
 }
 
 type dnsRecord struct {
-	ID      string `json:"id"`
-	Type    string `json:"type"`
-	Name    string `json:"name"`
-	Content string `json:"content"`
-	Comment string `json:"comment"`
+	ID         string `json:"id"`
+	Type       string `json:"type"`
+	Name       string `json:"name"`
+	Content    string `json:"content"`
+	Comment    string `json:"comment"`
+	Proxied    bool   `json:"proxied"`
+	TTL        int    `json:"ttl"`
+	ModifiedOn string `json:"modified_on"`
 }
 
-func (c *Cloudflare) upsertRecord(ctx context.Context, zoneID, recordType, name, target string, proxied bool) error {
-	query := fmt.Sprintf("/zones/%s/dns_records?type=%s&name=%s", url.PathEscape(zoneID), url.QueryEscape(recordType), url.QueryEscape(name))
+func (c *Cloudflare) planRecord(ctx context.Context, zoneID string, change *Change) ([]dnsRecord, error) {
+	query := fmt.Sprintf("/zones/%s/dns_records?name.exact=%s&per_page=100", url.PathEscape(zoneID), url.QueryEscape(change.Name))
 	var listed envelope[[]dnsRecord]
 	if err := c.do(ctx, http.MethodGet, query, nil, &listed); err != nil {
-		return err
+		return nil, err
 	}
-	if len(listed.Result) > 1 {
-		return fmt.Errorf("multiple %s records already exist for %s", recordType, name)
+	if listed.ResultInfo.TotalPages > 1 {
+		return nil, fmt.Errorf("too many existing DNS records for %s to reconcile safely", change.Name)
 	}
-	body := map[string]any{"type": recordType, "name": name, "content": target, "ttl": 1, "proxied": proxied, "comment": managedComment}
-	method := http.MethodPost
-	path := "/zones/" + url.PathEscape(zoneID) + "/dns_records"
-	if len(listed.Result) == 1 {
-		existing := listed.Result[0]
-		if existing.Comment != managedComment {
-			return fmt.Errorf("refusing to overwrite unmanaged DNS record %s", name)
+	records := slices.DeleteFunc(listed.Result, func(record dnsRecord) bool {
+		return !strings.EqualFold(record.Name, change.Name)
+	})
+	for _, existing := range records {
+		if existing.Type == "CNAME" || existing.Type == "NS" {
+			return nil, fmt.Errorf("existing %s record for %s conflicts with the requested address record", existing.Type, change.Name)
 		}
-		method = http.MethodPut
-		path += "/" + url.PathEscape(existing.ID)
+		if existing.Type != change.Type {
+			if !change.Proxied && existing.Proxied && (existing.Type == "A" || existing.Type == "AAAA") {
+				return nil, fmt.Errorf("proxied %s record for %s prevents direct QUIC. Set that record to DNS only before reconciling", existing.Type, change.Name)
+			}
+			continue
+		}
+		if change.Action != "create" {
+			return nil, fmt.Errorf("multiple %s records already exist for %s", change.Type, change.Name)
+		}
+		if net.ParseIP(existing.Content).Equal(net.ParseIP(change.Target)) && existing.Proxied == change.Proxied {
+			change.Action = "unchanged"
+			continue
+		}
+		if existing.Comment != managedComment || existing.ID == "" {
+			return nil, fmt.Errorf("refusing to overwrite unmanaged DNS record %s", change.Name)
+		}
+		change.id, change.Action = existing.ID, "update"
 	}
-	var updated envelope[dnsRecord]
-	if err := c.do(ctx, method, path, body, &updated); err != nil {
-		return fmt.Errorf("reconcile %s: %w", name, err)
-	}
-	return nil
+	return records, nil
 }
 
 func (c *Cloudflare) do(ctx context.Context, method, path string, body, destination any) error {
@@ -144,18 +222,15 @@ func (c *Cloudflare) do(ctx context.Context, method, path string, body, destinat
 	if err != nil {
 		return err
 	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("Cloudflare API returned %s", response.Status)
+	var status envelope[json.RawMessage]
+	if err := json.Unmarshal(data, &status); response.StatusCode < 200 || response.StatusCode >= 300 || (err == nil && !status.Success) {
+		if len(status.Errors) > 0 && status.Errors[0].Message != "" {
+			return fmt.Errorf("Cloudflare API: %s", status.Errors[0].Message)
+		}
+		return fmt.Errorf("Cloudflare API operation failed (%s)", response.Status)
 	}
 	if err := json.Unmarshal(data, destination); err != nil {
 		return fmt.Errorf("decode Cloudflare response: %w", err)
-	}
-	var status envelope[json.RawMessage]
-	if err := json.Unmarshal(data, &status); err == nil && !status.Success {
-		if len(status.Errors) > 0 && status.Errors[0].Message != "" {
-			return errors.New(status.Errors[0].Message)
-		}
-		return errors.New("Cloudflare API operation failed")
 	}
 	return nil
 }

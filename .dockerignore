@@ -3,6 +3,8 @@
 .data
 bin
 dist
-*.db*
-*.pem
-*.key
+**/*.db*
+**/*.pem
+**/*.key
+**/.env*
+deploy/certs

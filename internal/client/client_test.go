@@ -20,6 +20,22 @@ func TestJoinURLPath(t *testing.T) {
 	}
 }
 
+func TestApplyTargetPreservesEscapingAndQueries(t *testing.T) {
+	target, err := url.Parse("https://example.com/prefix%2F?target=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := url.Parse("/items/a%2Fb?request=2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyTarget(request, target)
+	const want = "https://example.com/prefix%2F/items/a%2Fb?target=1&request=2"
+	if request.String() != want {
+		t.Fatalf("target URL = %q, want %q", request, want)
+	}
+}
+
 func TestResponseHeaderTimeoutConfiguration(t *testing.T) {
 	t.Parallel()
 	target, err := url.Parse("http://127.0.0.1:3000")

@@ -1,6 +1,11 @@
 package admin
 
-import "time"
+import (
+	"errors"
+	"time"
+)
+
+var ErrStaleDNSPlan = errors.New("DNS settings or Cloudflare records changed. Preview again before applying records")
 
 type Status struct {
 	Version          string            `json:"version"`
@@ -95,6 +100,31 @@ type DNSConfig struct {
 	Target              string    `json:"target"`
 	CredentialAvailable bool      `json:"credential_available"`
 	UpdatedAt           time.Time `json:"updated_at,omitempty"`
+	Revision            string    `json:"revision,omitempty"`
+}
+
+type DNSChange struct {
+	Name    string `json:"name"`
+	Type    string `json:"type"`
+	Target  string `json:"target"`
+	Proxied bool   `json:"proxied"`
+	Action  string `json:"action"`
+}
+
+type DNSPlan struct {
+	Revision       string      `json:"revision"`
+	ConfigRevision string      `json:"config_revision"`
+	Changes        []DNSChange `json:"changes"`
+}
+
+type DNSReconcileRequest struct {
+	Revision string `json:"revision"`
+}
+
+type Reservation struct {
+	Domain    string    `json:"domain"`
+	LastSeen  time.Time `json:"last_seen_at"`
+	Connected bool      `json:"connected"`
 }
 
 type OperationResult struct {

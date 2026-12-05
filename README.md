@@ -80,52 +80,9 @@ TCP and UDP can share the same numeric port, so production maps both HTTPS/TCP a
 
 ## Production deployment
 
-The server is published as `ghcr.io/hortlund/tunnl-server`. Client release archives contain only the `tunnl` client.
+Deploy `tunnld` with Docker Compose on a single host. The Compose service stores SQLite and ACME state in a persistent volume and requires a configured TLS source by default. Releases publish server images to `ghcr.io/hortlund/tunnl-server` and client archives to GitHub Releases. You can also build the server image and client directly from this checkout.
 
-```bash
-cd deploy
-export TUNNL_AUTH_TOKENS='token-for-andy,token-for-another-user'
-export TUNNL_BASE_DOMAIN='tunnl.at'
-export TUNNL_ACME=true
-export TUNNL_ACME_EMAIL='operator@example.com'
-export TUNNL_CLOUDFLARE_API_TOKEN='scoped-cloudflare-token'
-docker compose up -d
-```
-
-The production Compose file enables ACME by default. `tunnld` obtains `*.tunnl.at` from Let's Encrypt using a Cloudflare DNS-01 challenge, stores the account and certificate state in the persistent `tunnl-data` volume, and renews the certificate automatically. The same certificate secures public HTTPS and the direct QUIC relay. Test the setup against Let's Encrypt's untrusted staging environment first with `TUNNL_ACME_STAGING=true`, then disable staging for production.
-
-The Cloudflare API token needs **Zone Read** and **DNS Write** for only the relevant zone. It is used to create short-lived `_acme-challenge` TXT records during issuance and renewal. Certificate issuance does not create the wildcard or relay address records described below; configure those manually or use the optional DNS reconciler.
-
-To provide a certificate yourself instead, leave `TUNNL_ACME=false` and set `TUNNL_TLS_CERT=/certs/fullchain.pem` and `TUNNL_TLS_KEY=/certs/privkey.pem`. The Compose file mounts `deploy/certs` read-only for this fallback.
-
-A Cloudflare Origin CA certificate is not suitable here: the direct `relay.tunnl.at` QUIC endpoint needs a certificate trusted by client operating systems.
-
-Automatic ACME and manual certificate files are mutually exclusive. For the manual fallback, place the files in:
-
-```text
-deploy/certs/fullchain.pem
-deploy/certs/privkey.pem
-```
-
-### Cloudflare DNS
-
-Once the domain is owned, the initial records should be:
-
-| Type | Name | Target | Proxy |
-| --- | --- | --- | --- |
-| A/AAAA | `*` | server address | Proxied |
-| A/AAAA | `relay` | server address | DNS only |
-| A/AAAA | `@` | server address | Optional |
-
-The wildcard means starting or stopping a tunnel never requires a Cloudflare API request. Domain ownership is managed transactionally inside tunnl instead.
-
-Open these firewall ports:
-
-- TCP 80 for optional plain HTTP ingress.
-- TCP 443 for public HTTPS traffic.
-- UDP 443 for direct QUIC client connections.
-
-Back up the `tunnl-data` Docker volume. SQLite uses WAL mode with full synchronous durability.
+Follow the [production runbook](docs/production.md) for DNS, certificates, first boot, smoke testing, updates, rollback, and volume backups.
 
 ## Optional admin panel
 
@@ -149,15 +106,17 @@ tunnld admin --json metrics
 tunnld admin tokens list
 tunnld admin tokens create --label andy-laptop
 tunnld admin tokens revoke --id TOKEN_ID
+tunnld admin reservations list --prefix demo
+tunnld admin reservations release demo
 tunnld admin dns show
 tunnld admin dns set --provider manual
 ```
 
-Generated client secrets are displayed once and stored only as hashes. Revoking one immediately closes its active tunnels. Tokens supplied through `TUNNL_AUTH_TOKENS` remain bootstrap credentials and are intentionally not manageable through the panel.
+Generated client secrets are displayed once and stored only as hashes. Revoking one immediately closes its active tunnels. Both admin tools can find reservations by prefix and release an offline name so another client can claim it. Manage bootstrap credentials supplied through `TUNNL_AUTH_TOKENS` in the server configuration.
 
 The admin listener rejects non-loopback binds by default. For remote operation, put it behind an SSH tunnel or a TLS-authenticated reverse proxy. Do not send the admin token over unencrypted public HTTP. `--admin-allow-remote` is available for explicitly protected networks and container port mappings.
 
-For Docker Compose, the admin port is mapped only to the host's loopback interface. Enable the listener inside the container with:
+Use Docker Engine 28.0 or later for loopback-only admin access through Docker Compose. Enable the listener inside the container as follows. [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/#publishing-ports)
 
 ```bash
 export TUNNL_ADMIN_ADDR=:9090
@@ -177,10 +136,11 @@ tunnld admin dns set \
   --provider cloudflare \
   --zone tunnl.at \
   --target 203.0.113.10
-tunnld admin dns reconcile
+tunnld admin dns plan
+tunnld admin dns reconcile --revision REVISION_FROM_PLAN
 ```
 
-Reconciliation creates or updates `*.tunnl.at` as a proxied record and `relay.tunnl.at` as DNS-only. tunnl marks its records and refuses to overwrite records it does not own. The Cloudflare token stays in server memory and is never written to SQLite or returned to the panel.
+The preview shows the desired wildcard and DNS-only relay records and detects conflicts before applying changes. Reconciliation checks both names again and requires a fresh preview if the settings or Cloudflare records change. It only updates records marked as managed by tunnl. The Cloudflare token stays in the server configuration.
 
 ## Configuration
 
@@ -195,12 +155,14 @@ Reconciliation creates or updates `*.tunnl.at` as a proxied record and `relay.tu
 | `TUNNL_PUBLIC_PORT` | `8443` | Port included in generated URLs |
 | `TUNNL_TLS_CERT` | empty | TLS certificate; ephemeral development certificate when omitted |
 | `TUNNL_TLS_KEY` | empty | TLS private key |
+| `TUNNL_REQUIRE_TLS` | `false` natively, `true` in Compose | Require ACME or a supplied TLS certificate and key |
 | `TUNNL_ACME` | `false` | Automatically obtain and renew a Let's Encrypt wildcard certificate through Cloudflare DNS-01 |
 | `TUNNL_ACME_EMAIL` | empty | Let's Encrypt ACME account email; required when ACME is enabled |
 | `TUNNL_ACME_STORAGE` | `.data/acme` | Persistent ACME account, key, and certificate storage |
 | `TUNNL_ACME_STAGING` | `false` | Use Let's Encrypt staging for a dry run; its certificates are not publicly trusted |
 | `TUNNL_SERVER` | `relay.tunnl.at:443` | Client relay address |
 | `TUNNL_TOKEN` | required | Client authentication token |
+| `TUNNL_CA_CERT` | empty | Relay CA bundle for staging or a private CA |
 | `TUNNL_RESPONSE_HEADER_TIMEOUT` | `0` | Maximum wait for local response headers; zero disables it |
 | `TUNNL_TRUST_PROXY_HEADERS` | `false` | Preserve forwarding headers from a trusted ingress proxy |
 | `TUNNL_HEARTBEAT_TIMEOUT` | `40s` | Maximum delay between client heartbeats before disconnecting |
@@ -241,6 +203,7 @@ See [the architecture decision record](docs/architecture/0001-foundation.md) for
 make test
 make test-race
 make lint
+make smoke  # Requires Docker and Compose 2.17.0 or later
 ```
 
 Releases are published from GitHub's **Releases** page using a `v`-prefixed semantic version tag such as `v0.1.0`. Publishing the release triggers GoReleaser to attach cross-platform client binaries and publishes the multi-architecture server image as `ghcr.io/hortlund/tunnl-server:0.1.0`. The `v` prefix is reserved for the Git tag, so both `tunnl --version` and `tunnld --version` report `0.1.0`; stable releases also update the `latest` image tag.
