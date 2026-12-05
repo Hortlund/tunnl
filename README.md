@@ -38,6 +38,8 @@ tunnl --port 3001 --domain app --host-header localhost:3001
 
 The client persists automatically allocated names in the operating system's user configuration directory. A requested name is permanently associated with the client's token in the server database.
 
+The relay sets `X-Robots-Tag: noindex, nofollow` on public responses. Search engines that honor it need to be able to read the response, so a `robots.txt` rule that blocks crawling can hide the directive. Use application authentication to restrict who can open a tunnel URL.
+
 ## Run locally
 
 Build both programs:

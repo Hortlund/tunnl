@@ -84,6 +84,29 @@ func TestForwardingHeadersFromTrustedProxy(t *testing.T) {
 	}
 }
 
+func TestPublicRoutesDisableIndexing(t *testing.T) {
+	t.Parallel()
+	service := &Server{config: Config{BaseDomain: "tunnl.test"}, registry: newRegistry(), metrics: newMetrics()}
+	routes := service.routes()
+	for _, test := range []struct {
+		url    string
+		status int
+	}{
+		{"http://status.tunnl.test/_tunnl/health", http.StatusOK},
+		{"http://offline.tunnl.test/", http.StatusBadGateway},
+	} {
+		request := httptest.NewRequest(http.MethodGet, test.url, nil)
+		response := httptest.NewRecorder()
+		routes.ServeHTTP(response, request)
+		if response.Code != test.status {
+			t.Errorf("%s returned %d, want %d", test.url, response.Code, test.status)
+		}
+		if got := response.Header().Get("X-Robots-Tag"); got != "noindex, nofollow" {
+			t.Errorf("%s returned X-Robots-Tag %q, want noindex, nofollow", test.url, got)
+		}
+	}
+}
+
 func TestAdminListenerDefaultsToLoopback(t *testing.T) {
 	t.Parallel()
 	_, err := New(Config{

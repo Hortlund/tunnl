@@ -23,6 +23,7 @@ import (
 func TestHTTPForwardingAndStableReservation(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("X-Target", "reached")
+		writer.Header().Set("X-Robots-Tag", "index, follow, indexifembedded")
 		writer.Header().Set("X-Seen-Forwarded-For", request.Header.Get("X-Forwarded-For"))
 		if request.URL.Path == "/events" {
 			writer.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
@@ -108,6 +109,9 @@ func TestHTTPForwardingAndStableReservation(t *testing.T) {
 	}
 	if response.StatusCode != http.StatusOK || string(body) != "hello through tunnl: /working" || response.Header.Get("X-Target") != "reached" {
 		t.Fatalf("unexpected response: status=%d header=%q body=%q", response.StatusCode, response.Header.Get("X-Target"), body)
+	}
+	if got := response.Header.Values("X-Robots-Tag"); len(got) != 1 || got[0] != "noindex, nofollow" {
+		t.Fatalf("forwarded X-Robots-Tag = %q, want only noindex, nofollow", got)
 	}
 	if got := response.Header.Get("X-Seen-Forwarded-For"); got == "198.51.100.9" || got == "" {
 		t.Fatalf("untrusted forwarding address reached target: %q", got)

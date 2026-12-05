@@ -439,7 +439,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /_tunnl/health", s.health)
 	mux.HandleFunc("GET /_tunnl/ready", s.ready)
 	mux.HandleFunc("/", s.proxy)
-	return mux
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("X-Robots-Tag", "noindex, nofollow")
+		mux.ServeHTTP(writer, request)
+	})
 }
 
 func (s *Server) health(writer http.ResponseWriter, request *http.Request) {
@@ -530,6 +533,8 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 	headerReader.N = math.MaxInt64
 	defer finishRequestWrite(request, stream, requestWrite)
 	defer response.Body.Close()
+	// The relay controls indexing for public tunnel URLs.
+	response.Header.Del("X-Robots-Tag")
 	copyHeaders(writer.Header(), response.Header)
 	writer.Header().Set("Via", "tunnl")
 	writer.WriteHeader(response.StatusCode)
