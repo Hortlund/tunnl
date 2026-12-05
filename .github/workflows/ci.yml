@@ -2,41 +2,156 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/*']
   pull_request:
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Exact source commit to validate for a release
+        type: string
+        required: true
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ inputs.source_sha && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  quality:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-          cache: true
-      - run: go test -race ./...
-      - run: go vet ./...
-      - run: go build ./cmd/tunnl ./cmd/tunnld
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - run: go test -mod=readonly -race ./...
+      - run: go vet -mod=readonly ./...
+      - run: node --check internal/admin/web/app.js
+      - run: node --test internal/admin/telemetry_test.mjs
+      - run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
-  docker:
-    runs-on: ubuntu-latest
+  native:
+    name: Go tests (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, macos-15, windows-2025]
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go test -mod=readonly ./...
+
+  snapshot:
+    if: inputs.source_sha == ''
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: v2.20.4
+          args: check
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: v2.20.4
+          args: release --snapshot --clean
+      - name: Verify snapshot archives and checksums
+        run: |
+          cd dist
+          sha256sum --check checksums.txt
+          test "$(find . -maxdepth 1 -type f \( -name '*.zip' -o -name '*.tar.gz' \) | wc -l)" -eq 12
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-snapshot
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  test:
+    if: always()
+    needs: [quality, native, snapshot]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require all applicable test jobs
+        env:
+          QUALITY: ${{ needs.quality.result }}
+          NATIVE: ${{ needs.native.result }}
+          SNAPSHOT: ${{ needs.snapshot.result }}
+          RELEASE_SOURCE: ${{ inputs.source_sha }}
+        run: |
+          test "$QUALITY" = success
+          test "$NATIVE" = success
+          if [ -n "$RELEASE_SOURCE" ]; then
+            test "$SNAPSHOT" = skipped
+          else
+            test "$SNAPSHOT" = success
+          fi
+
+  docker-smoke:
+    name: Docker smoke (linux/${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
       - uses: docker/setup-buildx-action@v4
       - uses: docker/build-push-action@v7
         with:
           context: .
-          push: false
-          tags: tunnl-server:test
+          platforms: linux/${{ matrix.arch }}
           load: true
+          tags: tunnl-server:test
+          cache-from: type=gha,scope=smoke-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=smoke-${{ matrix.arch }}
           build-args: |
             VERSION=ci-test
             COMMIT=ci-test-commit
             BUILD_DATE=2026-01-01T00:00:00Z
       - name: Verify embedded server version
-        run: docker run --rm tunnl-server:test --version | grep -F 'tunnld ci-test (ci-test-commit, 2026-01-01T00:00:00Z)'
+        run: docker run --rm tunnl-server:test --version | grep -Fx 'tunnld ci-test (ci-test-commit, 2026-01-01T00:00:00Z)'
       - name: Verify Compose startup and persistent state
         run: sh deploy/smoke.sh tunnl-server:test
+
+  docker:
+    if: always()
+    needs: docker-smoke
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require both architecture smoke tests
+        env:
+          SMOKE: ${{ needs.docker-smoke.result }}
+        run: test "$SMOKE" = success

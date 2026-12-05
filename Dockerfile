@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM golang:1.27.4-alpine3.24 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -7,7 +7,9 @@ COPY . .
 ARG VERSION=dev
 ARG COMMIT=none
 ARG BUILD_DATE=unknown
-RUN CGO_ENABLED=0 go build -trimpath \
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build -mod=readonly -trimpath \
     -ldflags="-s -w -X github.com/Hortlund/tunnl/internal/version.Version=${VERSION} -X github.com/Hortlund/tunnl/internal/version.Commit=${COMMIT} -X github.com/Hortlund/tunnl/internal/version.Date=${BUILD_DATE}" \
     -o /out/tunnld ./cmd/tunnld
 RUN mkdir -p /out/data

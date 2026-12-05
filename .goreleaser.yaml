@@ -1,4 +1,5 @@
 version: 2
+project_name: tunnl
 
 builds:
   - id: tunnl-client
@@ -8,31 +9,41 @@ builds:
       - CGO_ENABLED=0
     goos: [linux, darwin, windows]
     goarch: [amd64, arm64]
-    ldflags:
+    flags: [-mod=readonly, -trimpath]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    ldflags: &version_flags
       - >-
         -s -w
         -X github.com/Hortlund/tunnl/internal/version.Version={{.Version}}
-        -X github.com/Hortlund/tunnl/internal/version.Commit={{.Commit}}
-        -X github.com/Hortlund/tunnl/internal/version.Date={{.Date}}
+        -X github.com/Hortlund/tunnl/internal/version.Commit={{.FullCommit}}
+        -X github.com/Hortlund/tunnl/internal/version.Date={{.CommitDate}}
+  - id: tunnl-server
+    main: ./cmd/tunnld
+    binary: tunnld
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags: [-mod=readonly, -trimpath]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    ldflags: *version_flags
 
 archives:
   - id: tunnl-client
     ids: [tunnl-client]
-    formats: [tar.gz]
-    format_overrides:
+    name_template: "tunnl_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: &archive_formats [tar.gz]
+    format_overrides: &archive_overrides
       - goos: windows
         formats: [zip]
+  - id: tunnl-server
+    ids: [tunnl-server]
+    name_template: "tunnld_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: *archive_formats
+    format_overrides: *archive_overrides
 
 checksum:
   name_template: checksums.txt
 
-changelog:
-  sort: asc
-  filters:
-    exclude:
-      - '^docs:'
-      - '^test:'
-
 release:
-  mode: keep-existing
-  replace_existing_artifacts: true
+  disable: true

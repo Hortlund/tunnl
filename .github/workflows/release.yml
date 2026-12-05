@@ -1,86 +1,186 @@
 name: Release
 
 on:
-  release:
-    types: [published]
-
-concurrency:
-  group: release-${{ github.event.release.tag_name }}
-  cancel-in-progress: false
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version tag, for example v1.2.0-rc.1 or v1.2.0"
+        type: string
+        required: true
+      source_sha:
+        description: "Optional 40-character commit SHA on main or the matching release branch"
+        type: string
+      promote_from:
+        description: "Optional published prerelease of this version to promote"
+        type: string
+      dry_run:
+        description: "Build and save artifacts without creating a tag or publishing"
+        type: boolean
+        default: true
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
-  validate:
-    runs-on: ubuntu-latest
+  plan:
+    runs-on: ubuntu-24.04
     outputs:
-      version: ${{ steps.release.outputs.version }}
-    steps:
-      - name: Validate release tag
-        id: release
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          if ! printf '%s\n' "$RELEASE_TAG" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'; then
-            echo "Release tag must be semantic versioning prefixed with v (for example, v0.1.0)." >&2
-            exit 1
-          fi
-          echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
-
-  client:
-    needs: validate
-    runs-on: ubuntu-latest
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      source_sha: ${{ steps.plan.outputs.source_sha }}
+      build_date: ${{ steps.plan.outputs.build_date }}
+      promoted_from: ${{ steps.plan.outputs.promoted_from }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          ref: ${{ github.event.release.tag_name }}
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-      - uses: goreleaser/goreleaser-action@v7
-        with:
-          distribution: goreleaser
-          version: latest
-          args: release --clean
+          persist-credentials: false
+      - name: Validate version and resolve source commit
+        id: plan
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+          RELEASE_SOURCE: ${{ inputs.source_sha }}
+          PROMOTE_FROM: ${{ inputs.promote_from }}
+        run: python3 scripts/release.py plan
 
-  server-image:
-    needs: validate
-    runs-on: ubuntu-latest
+  ci:
+    needs: plan
+    uses: ./.github/workflows/ci.yml
+    with:
+      source_sha: ${{ needs.plan.outputs.source_sha }}
+
+  binaries:
+    needs: plan
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.release.tag_name }}
-      - uses: docker/setup-qemu-action@v4
+          ref: ${{ needs.plan.outputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Prepare local build tag
+        env:
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_SOURCE: ${{ needs.plan.outputs.source_sha }}
+        run: |
+          if ! git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
+            git tag "$RELEASE_TAG" "$RELEASE_SOURCE"
+          fi
+          test "$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")" = "$RELEASE_SOURCE"
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: v2.20.4
+          args: release --clean --skip=publish
+        env:
+          GORELEASER_CURRENT_TAG: ${{ needs.plan.outputs.tag }}
+      - name: Verify native archives and embedded version
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          RELEASE_SOURCE: ${{ needs.plan.outputs.source_sha }}
+          BUILD_DATE: ${{ needs.plan.outputs.build_date }}
+        run: |
+          python3 scripts/release.py verify-binaries dist
+          cd dist
+          for tool in tunnl tunnld; do
+            tar -xzf "${tool}_${RELEASE_VERSION}_linux_amd64.tar.gz" "$tool"
+            "./$tool" --version | grep -Fx "$tool $RELEASE_VERSION ($RELEASE_SOURCE, $BUILD_DATE)"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-binaries
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  image:
+    needs: plan
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.source_sha }}
+          persist-credentials: false
       - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/metadata-action@v6
-        id: meta
-        with:
-          images: ghcr.io/hortlund/tunnl-server
-          tags: |
-            type=semver,pattern={{version}},value=${{ github.event.release.tag_name }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ github.event.release.tag_name }}
-            type=raw,value=latest,enable=${{ !github.event.release.prerelease }}
-      - name: Capture build date
-        id: build-info
-        run: echo "date=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=oci,dest=tunnld.oci.tar
+          cache-from: type=gha,scope=release-image
+          cache-to: type=gha,mode=max,scope=release-image
+          labels: |
+            org.opencontainers.image.title=tunnld
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.plan.outputs.version }}
+            org.opencontainers.image.revision=${{ needs.plan.outputs.source_sha }}
           build-args: |
-            VERSION=${{ needs.validate.outputs.version }}
-            COMMIT=${{ github.sha }}
-            BUILD_DATE=${{ steps.build-info.outputs.date }}
+            VERSION=${{ needs.plan.outputs.version }}
+            COMMIT=${{ needs.plan.outputs.source_sha }}
+            BUILD_DATE=${{ needs.plan.outputs.build_date }}
+      - name: Verify OCI manifest and run the release image
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          RELEASE_SOURCE: ${{ needs.plan.outputs.source_sha }}
+          BUILD_DATE: ${{ needs.plan.outputs.build_date }}
+        run: |
+          python3 scripts/release.py verify-image tunnld.oci.tar
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends skopeo
+          skopeo --override-os linux --override-arch amd64 copy oci-archive:tunnld.oci.tar docker-daemon:tunnl-server:release-test
+          docker run --rm tunnl-server:release-test --version | grep -Fx "tunnld $RELEASE_VERSION ($RELEASE_SOURCE, $BUILD_DATE)"
+          sh deploy/smoke.sh tunnl-server:release-test
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-image
+          path: tunnld.oci.tar
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+          overwrite: true
+
+  publish:
+    if: github.event_name == 'push' || !inputs.dry_run
+    needs: [plan, ci, binaries, image]
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: tunnl-release-publication
+      queue: max
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-binaries
+          path: release-binaries
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-image
+          path: release-image
+      - name: Install registry tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends skopeo
+      - name: Publish tested archives and server image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_SOURCE: ${{ needs.plan.outputs.source_sha }}
+          PROMOTE_FROM: ${{ needs.plan.outputs.promoted_from }}
+        run: |
+          printf '%s\n' "$GH_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          python3 scripts/release.py publish

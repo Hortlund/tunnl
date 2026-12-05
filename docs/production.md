@@ -105,13 +105,13 @@ make test-race lint build
 make smoke
 ```
 
-With GoReleaser installed, `goreleaser check` validates the release configuration and `goreleaser release --snapshot --clean` builds the client archives and checksums locally.
+With GoReleaser installed, `goreleaser check` validates the release configuration and `goreleaser release --snapshot --clean` builds both binaries, their archives, and checksums locally.
 
 ## 4. Update and roll back
 
 Record the current `TUNNL_IMAGE`, back up the data, and select the new versioned tag in `.env`. Run `docker compose pull` and `docker compose up -d --wait --wait-timeout 240`. Check `docker compose ps` and repeat the external smoke test. Roll back by restoring the prior image tag and recreating the service. If a release changes the database schema incompatibly, restore the pre-update backup to a fresh volume as part of rollback.
 
-To publish artifacts, create a GitHub Release from the tested commit using a tag such as `v0.1.0`. Publishing the release triggers the workflow that attaches client archives and pushes the multi-architecture server image. Check both jobs and the resulting image tag before updating a host. On first publication, verify the GHCR package visibility separately. Hosts need registry credentials for private packages. [GitHub package access settings](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
+Use the [release runbook](releases.md) to publish a tested version. Wait for the workflow to finish and use the exact image tag or digest from `release.json` before updating a host. On first publication, verify GHCR package visibility. Hosts need registry credentials for private packages. [GitHub package access settings](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
 
 ## 5. Back up and restore
 

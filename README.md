@@ -82,7 +82,7 @@ TCP and UDP can share the same numeric port, so production maps both HTTPS/TCP a
 
 ## Production deployment
 
-Deploy `tunnld` with Docker Compose on a single host. The Compose service stores SQLite and ACME state in a persistent volume and requires a configured TLS source by default. Releases publish server images to `ghcr.io/hortlund/tunnl-server` and client archives to GitHub Releases. You can also build the server image and client directly from this checkout.
+Deploy `tunnld` with Docker Compose on a single host. The Compose service stores SQLite and ACME state in a persistent volume and requires a configured TLS source by default. GitHub Releases provide both client and server binaries for Linux, macOS, and Windows on AMD64 and ARM64. Server images for Linux AMD64 and ARM64 are published to `ghcr.io/hortlund/tunnl-server`.
 
 Follow the [production runbook](docs/production.md) for DNS, certificates, first boot, smoke testing, updates, rollback, and volume backups.
 
@@ -208,7 +208,7 @@ make lint
 make smoke  # Requires Docker and Compose 2.17.0 or later
 ```
 
-Releases are published from GitHub's **Releases** page using a `v`-prefixed semantic version tag such as `v0.1.0`. Publishing the release triggers GoReleaser to attach cross-platform client binaries and publishes the multi-architecture server image as `ghcr.io/hortlund/tunnl-server:0.1.0`. The `v` prefix is reserved for the Git tag, so both `tunnl --version` and `tunnld --version` report `0.1.0`; stable releases also update the `latest` image tag.
+Run the **Release** workflow to build a prerelease, publish a stable release, or promote a tested candidate. CLI versions and image tags omit the Git tag's `v` prefix. See the [release runbook](docs/releases.md) for dry runs, candidate fixes, promotion, and recovery.
 
 ## License
 
