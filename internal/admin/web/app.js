@@ -1,319 +1,566 @@
-const csrf = document.querySelector('meta[name="csrf-token"]').content;
+import { chartSeries, formatBytes, formatCount, formatDuration, formatNumber, formatPercent, formatTime, renderChart, summarizeWindow } from './telemetry.js';
+
 const $ = (selector) => document.querySelector(selector);
-const tunnelRows = $('#tunnel-rows');
-const tokenRows = $('#token-rows');
-let toastTimer;
+const $$ = (selector) => [...document.querySelectorAll(selector)];
+const text = (id, value) => { document.getElementById(id).textContent = value; };
+const csrf = $('meta[name="csrf-token"]').content;
+const pages = { overview: 'Overview', traffic: 'Traffic', tunnels: 'Tunnels', access: 'Access', dns: 'DNS & TLS' };
+
+let page = 'overview';
+let range = 30;
+let overviewSeries = 'requests';
+let runtimeSeries = 'cpu';
+let metrics;
+let statusUnavailable = false;
+let telemetryUnavailable = false;
+let chartFrame = 0;
 let savedDNS;
 let dnsBusy = false;
+let dnsConflict = false;
 let dnsPlanRevision = '';
+let tokenRequest = 0;
+let tokenSnapshot;
+let reservationPrefix = '';
 let reservationRequest = 0;
-const svgNS = 'http://www.w3.org/2000/svg';
+let reservationSnapshot;
+let toastTimer;
+const pendingReleases = new Set();
+const offlineReleaseButtons = new Map();
+const pendingRevocations = new Set();
 
 async function api(path, options = {}) {
-  const headers = { Accept: 'application/json', ...options.headers };
+  const headers = { Accept: 'application/json' };
   if (options.body) headers['Content-Type'] = 'application/json';
-  if (options.method && !['GET', 'HEAD'].includes(options.method)) headers['X-CSRF-Token'] = csrf;
-  const response = await fetch(path, { ...options, headers });
-  if (response.status === 401) { location.href = '/login'; throw new Error('Session expired'); }
+  if (options.method && options.method !== 'GET') headers['X-CSRF-Token'] = csrf;
+  const response = await fetch(path, { ...options, headers, signal: AbortSignal.timeout(30_000) });
+  if (response.status === 401) {
+    location.replace('/login');
+    throw new Error('Session expired');
+  }
   if (!response.ok) {
-    const body = await response.json().catch(() => ({ error: response.statusText }));
-    const error = new Error(body.error || response.statusText);
-    error.status = response.status;
-    throw error;
+    const body = await response.json().catch(() => ({}));
+    throw Object.assign(new Error(body.error || response.statusText), { status: response.status });
   }
-  if (response.status === 204) return null;
-  return response.json();
+  return response.status === 204 ? null : response.json();
 }
 
-function cell(row, value, code = false) {
-  const td = document.createElement('td');
-  const node = code ? document.createElement('code') : document.createTextNode(value);
-  if (code) { node.textContent = value; td.append(node); } else { td.append(node); }
-  row.append(td);
-  return td;
-}
-
-function formatNumber(value) { return new Intl.NumberFormat().format(value || 0); }
-function formatBytes(value) {
-  if (!value) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const index = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1);
-  return `${(value / (1024 ** index)).toFixed(index ? 1 : 0)} ${units[index]}`;
-}
-function formatUptime(seconds) {
-  const days = Math.floor(seconds / 86400);
-  const hours = Math.floor((seconds % 86400) / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  return days ? `${days}d ${hours}h` : hours ? `${hours}h ${minutes}m` : `${minutes}m`;
-}
-function formatTime(value, empty = 'Never') { return value ? new Date(value).toLocaleString() : empty; }
-function formatRate(value, formatter = formatNumber) { return `${formatter(value || 0)}/s`; }
-function formatDecimal(value, digits = 1) { return Number(value || 0).toFixed(digits); }
-function formatRelativeDate(value) {
-  if (!value) return 'Unavailable';
-  const date = new Date(value);
-  const days = Math.ceil((date.getTime() - Date.now()) / 86400000);
-  const relative = days < 0 ? `${Math.abs(days)}d ago` : days === 0 ? 'today' : `in ${days}d`;
-  return `${date.toLocaleDateString()} · ${relative}`;
-}
-function certificateStateLabel(state) {
-  return ({ valid: 'Valid', renewal_due: 'Renewal due', renewing: 'Renewing', expired: 'Expired', revoked: 'Revoked', error: 'ACME error', unavailable: 'Unavailable' })[state] || state;
-}
 function showToast(message) {
-  const toast = $('#toast'); toast.textContent = message; toast.classList.add('visible');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => toast.classList.remove('visible'), 2600);
+  const toast = $('#toast');
+  toast.textContent = message;
+  toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 5000);
 }
 
-async function loadStatus() {
-  const status = await api('/api/v1/status');
-  $('#server-version').textContent = status.version;
-  $('#metric-active').textContent = formatNumber(status.active_tunnels);
-  $('#metric-requests').textContent = formatNumber(status.total_requests);
-  $('#metric-reservations').textContent = formatNumber(status.reservations);
-  $('#metric-uptime').textContent = formatUptime(status.uptime_seconds);
-  $('#base-domain').textContent = `*.${status.base_domain}`;
-  $('#last-refresh').textContent = 'just now';
-  const system = status.system || {};
-  $('#resource-heap').textContent = formatBytes(system.heap_bytes);
-  $('#resource-runtime').textContent = formatBytes(system.runtime_bytes);
-  $('#resource-goroutines').textContent = formatNumber(system.goroutines);
-  $('#resource-gc').textContent = formatNumber(system.gc_cycles);
-  $('#resource-database').textContent = formatBytes(system.database_bytes);
-  $('#resource-disk').textContent = system.disk_total_bytes ? `${formatBytes(system.disk_free_bytes)} / ${formatBytes(system.disk_total_bytes)}` : 'Unavailable';
-  $('#resource-cpus').textContent = `${formatNumber(system.num_cpu)} logical`;
-  $('#go-version').textContent = system.go_version || '';
-  renderCertificate(status.certificate || {});
-  tunnelRows.replaceChildren();
-  for (const tunnel of status.tunnels || []) {
-    const row = document.createElement('tr');
-    cell(row, `${tunnel.domain}.${status.base_domain}`);
-    cell(row, tunnel.remote, true);
-    cell(row, formatTime(tunnel.connected_at));
-    tunnelRows.append(row);
+function sharePending(load) {
+  const pending = new Map();
+  return (key) => {
+    if (!pending.has(key)) {
+      pending.set(key, load(key).finally(() => pending.delete(key)));
+    }
+    return pending.get(key);
+  };
+}
+
+const pollTokens = sharePending(loadTokens);
+const pollReservations = sharePending(loadReservations);
+
+function focusPageHeading() {
+  window.scrollTo(0, 0);
+  $(`[data-view="${page}"] h1`).focus({ preventScroll: true });
+}
+
+function showPage(moveFocus = false) {
+  const route = location.hash.slice(1);
+  page = Object.hasOwn(pages, route) ? route : 'overview';
+  for (const section of $$('[data-view]')) section.hidden = section.dataset.view !== page;
+  for (const link of $$('[data-page]')) {
+    if (link.dataset.page === page) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
   }
-  $('#tunnels-empty').hidden = Boolean(status.tunnels?.length);
+  text('page-label', pages[page]);
+  document.title = `${pages[page]} · tunnl control`;
+  if (moveFocus) focusPageHeading();
+  if (page === 'access') pollTokens().catch(() => {});
+  if (page === 'tunnels') pollReservations(reservationPrefix).catch((error) => showToast(error.message));
+  if (page === 'dns' && !savedDNS && !dnsBusy) refreshDNS().catch((error) => {
+    text('dns-credential', error.message);
+    showToast(error.message);
+  });
+  scheduleCharts();
 }
 
-function renderCertificate(certificate) {
-  const badge = $('#certificate-badge');
-  badge.textContent = certificateStateLabel(certificate.state || 'unavailable');
-  badge.dataset.state = certificate.state || 'unavailable';
-  const needsAttention = certificate.mode === 'development' || certificate.staging || ['error', 'expired', 'revoked', 'unavailable'].includes(certificate.state);
-  $('#server-health').dataset.state = needsAttention ? 'warning' : 'healthy';
-  $('#health-label').textContent = needsAttention ? 'Needs attention' : 'Operational';
-  $('#certificate-name').textContent = certificate.names?.join(', ') || 'No certificate loaded';
-  $('#certificate-issuer').textContent = certificate.issuer || certificate.provider || 'Self-signed';
-  $('#certificate-mode').textContent = `${certificate.mode || 'unavailable'}${certificate.staging ? ' · staging' : ''}`;
-  $('#certificate-expires').textContent = formatRelativeDate(certificate.not_after);
-  $('#certificate-renewal').textContent = formatRelativeDate(certificate.renewal_window_start);
-  $('#certificate-event').textContent = certificate.last_event ? `${certificate.last_event.replaceAll('_', ' ')} · ${formatTime(certificate.last_event_at)}` : 'No ACME event recorded';
-  $('#certificate-serial').textContent = certificate.serial || '—';
-  const error = $('#certificate-error');
-  error.textContent = certificate.last_error || '';
-  error.hidden = !certificate.last_error;
-}
-
-function svgElement(name, attributes = {}) {
-  const element = document.createElementNS(svgNS, name);
-  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+function cell(row, value, className = '') {
+  const element = document.createElement('td');
+  element.className = className;
+  if (value instanceof Node) element.append(value);
+  else element.textContent = value;
+  row.append(element);
   return element;
 }
 
-function renderChart(id, samples, series, formatter, minimumMax = 0) {
-  const chart = $(`#${id}`);
-  const plot = chart.querySelector('.chart-plot');
-  plot.replaceChildren();
-  if (!samples.length) {
-    const empty = document.createElement('p'); empty.className = 'chart-empty'; empty.textContent = 'Waiting for telemetry'; plot.append(empty); return;
-  }
-  const width = 620; const height = 176; const top = 8; const bottom = 24; const graphHeight = height - top - bottom;
-  const values = samples.flatMap((sample) => series.map((item) => Number(sample[item.key] || 0)));
-  const max = Math.max(minimumMax, ...values, 0.0001) * 1.08;
-  const svg = svgElement('svg', { viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': `${id.replaceAll('-', ' ')} time series` });
-  for (let index = 0; index < 4; index += 1) {
-    const y = top + graphHeight * index / 3;
-    svg.append(svgElement('line', { x1: 0, y1: y, x2: width, y2: y, class: 'chart-gridline' }));
-  }
-  for (const item of series) {
-    const points = samples.map((sample, index) => {
-      const x = samples.length === 1 ? width : index / (samples.length - 1) * width;
-      const y = top + graphHeight - Number(sample[item.key] || 0) / max * graphHeight;
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    }).join(' ');
-    svg.append(svgElement('polyline', { points, class: `chart-line ${item.className}` }));
-  }
-  const start = new Date(samples[0].timestamp);
-  const end = new Date(samples[samples.length - 1].timestamp);
-  const startLabel = svgElement('text', { x: 0, y: height - 4, class: 'chart-axis' }); startLabel.textContent = start.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); svg.append(startLabel);
-  const endLabel = svgElement('text', { x: width, y: height - 4, class: 'chart-axis', 'text-anchor': 'end' }); endLabel.textContent = end.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); svg.append(endLabel);
-  const cursor = svgElement('line', { y1: top, y2: top + graphHeight, class: 'chart-cursor' }); cursor.hidden = true; svg.append(cursor);
-  const tooltip = document.createElement('div'); tooltip.className = 'chart-tooltip'; tooltip.hidden = true; plot.append(svg, tooltip);
-  svg.addEventListener('pointermove', (event) => {
-    const bounds = svg.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width));
-    const index = Math.round(ratio * (samples.length - 1)); const sample = samples[index]; const x = index / Math.max(1, samples.length - 1) * width;
-    cursor.setAttribute('x1', x); cursor.setAttribute('x2', x); cursor.hidden = false;
-    tooltip.innerHTML = `<time>${new Date(sample.timestamp).toLocaleTimeString()}</time>${series.map((item) => `<span><i class="legend ${item.className}"></i>${item.label}: ${formatter(Number(sample[item.key] || 0))}</span>`).join('')}`;
-    tooltip.hidden = false;
-  });
-  svg.addEventListener('pointerleave', () => { cursor.hidden = true; tooltip.hidden = true; });
+function chip(label, state) {
+  const element = document.createElement('span');
+  element.className = 'state-chip';
+  element.dataset.state = state;
+  element.textContent = label;
+  return element;
 }
 
-async function loadMetrics() {
-  const metrics = await api('/api/v1/metrics');
-  const samples = metrics.samples || [];
-  const latest = samples.at(-1) || {};
-  $('#sample-count').textContent = samples.length ? `${samples.length} samples · ${metrics.sample_interval_seconds}s interval` : 'Collecting samples';
-  $('#metric-request-rate').textContent = formatRate(latest.requests_per_second, (value) => formatDecimal(value, 1));
-  const errorPercent = latest.requests_per_second ? latest.failures_per_second / latest.requests_per_second * 100 : 0;
-  $('#metric-error-rate').textContent = `${formatDecimal(errorPercent, 1)}%`;
-  $('#metric-byte-rate').textContent = formatRate(latest.bytes_per_second, formatBytes);
-  $('#requests-chart-value').textContent = formatRate(latest.requests_per_second, (value) => formatDecimal(value, 1));
-  $('#bandwidth-chart-value').textContent = formatRate(latest.bytes_per_second, formatBytes);
-  $('#tunnel-chart-value').textContent = formatNumber(latest.active_tunnels);
-  $('#cpu-chart-value').textContent = `${formatDecimal(latest.cpu_percent, 1)}%`;
-  renderChart('requests-chart', samples, [{ key: 'requests_per_second', className: 'request', label: 'Requests/s' }, { key: 'failures_per_second', className: 'failure', label: 'Failures/s' }], (value) => `${formatDecimal(value, 2)}/s`);
-  renderChart('bandwidth-chart', samples, [{ key: 'bytes_per_second', className: 'bandwidth', label: 'Response' }], (value) => `${formatBytes(value)}/s`);
-  renderChart('tunnel-chart', samples, [{ key: 'active_tunnels', className: 'tunnel', label: 'Tunnels' }], (value) => formatNumber(value), 1);
-  renderChart('cpu-chart', samples, [{ key: 'cpu_percent', className: 'cpu', label: 'CPU' }], (value) => `${formatDecimal(value, 1)}%`, 10);
+function actionButton(label, action, disabled = false) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'row-action';
+  button.textContent = label;
+  button.disabled = disabled;
+  button.addEventListener('click', () => action(button));
+  return button;
+}
+
+function confirmAction(title, detail, action) {
+  const dialog = $('#confirm-dialog');
+  text('confirm-title', title);
+  text('confirm-detail', detail);
+  text('confirm-action', action);
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true });
+  });
+}
+
+function updateConnection(online) {
+  for (const indicator of $$('[data-connection-dot]')) indicator.dataset.state = online ? 'online' : 'offline';
+  text('sidebar-status', online ? 'Relay online' : 'Relay unreachable');
+  text('live-label', online ? 'Live' : 'Offline');
+  text('relay-status', online ? 'Online' : 'Unreachable');
+  $('#relay-status').dataset.state = online ? 'online' : 'offline';
+}
+
+function renderRefreshNotice() {
+  let error = '';
+  if (statusUnavailable) error = 'Could not refresh relay status. Status values are from the last successful update.';
+  else if (telemetryUnavailable) error = 'Could not refresh traffic telemetry. The charts show the last available samples.';
+  const notice = $('#connection-error');
+  if (notice.textContent !== error) notice.textContent = error;
+  notice.hidden = !error;
+}
+
+function renderTunnels(tunnels, baseDomain, bodyId, emptyId) {
+  const rows = document.createDocumentFragment();
+  for (const tunnel of tunnels) {
+    const row = document.createElement('tr');
+    const domain = `${tunnel.domain}.${baseDomain}`;
+    cell(row, domain, 'mono domain');
+    cell(row, tunnel.remote, 'mono');
+    cell(row, formatTime(tunnel.connected_at));
+    rows.append(row);
+  }
+  document.getElementById(bodyId).replaceChildren(rows);
+  const empty = document.getElementById(emptyId);
+  empty.textContent = 'No clients are connected to the relay.';
+  empty.hidden = tunnels.length > 0;
+}
+
+function renderStatus(data) {
+  const system = data.system;
+  const domain = `*.${data.base_domain}`;
+  text('base-domain', domain);
+  text('sidebar-domain', domain);
+  text('relay-version', data.version ? `Relay ${data.version}` : '');
+  $('#relay-version').hidden = !data.version;
+  text('dns-wildcard-name', domain);
+  text('dns-relay-name', `relay.${data.base_domain}`);
+  text('metric-active', formatNumber(data.active_tunnels));
+  text('metric-reservations', `${formatNumber(data.reservations)} reserved ${data.reservations === 1 ? 'domain' : 'domains'}`);
+  text('relay-uptime', formatDuration(data.uptime_seconds));
+  text('tunnel-count', `${formatNumber(data.active_tunnels)} connected`);
+  text('access-bootstrap', formatNumber(data.bootstrap_tokens));
+  text('go-version', system.go_version);
+  text('resource-cpus', formatNumber(system.num_cpu));
+  text('resource-heap', formatBytes(system.heap_bytes));
+  text('resource-runtime', formatBytes(system.runtime_bytes));
+  text('resource-goroutines', formatNumber(system.goroutines));
+  text('resource-gc', formatNumber(system.gc_cycles));
+  text('resource-database', system.database_bytes < 0 ? 'Unavailable' : formatBytes(system.database_bytes));
+  text('resource-disk', system.disk_total_bytes ? `${formatBytes(system.disk_free_bytes)} / ${formatBytes(system.disk_total_bytes)}` : 'Unavailable');
+  text('resource-connections', formatNumber(data.total_connections));
+  renderCertificate(data.certificate);
+  renderTunnels(data.tunnels.slice(0, 5), data.base_domain, 'overview-tunnels', 'overview-tunnels-empty');
+  renderTunnels(data.tunnels, data.base_domain, 'tunnel-rows', 'tunnels-empty');
+}
+
+function renderCertificate(cert) {
+  const names = [...new Set(cert.names || [])];
+  const states = {
+    valid: 'Valid', renewal_due: 'Renewal due', renewing: 'Renewing',
+    expired: 'Expired', revoked: 'Revoked', error: 'Certificate error', unavailable: 'Unavailable',
+  };
+  const certState = cert.state || 'unavailable';
+  const stateLabel = states[certState] || certState;
+  const statusTone = certState === 'valid' ? 'valid' : ['renewing', 'renewal_due'].includes(certState) ? 'warning' : 'error';
+  const modeLabel = { development: 'Development', manual: 'Manual', acme: 'ACME' }[cert.mode];
+  const overviewWarning = cert.staging || cert.mode === 'development';
+  const overviewCert = $('#relay-certificate');
+  overviewCert.textContent = statusTone === 'valid' && overviewWarning ? (cert.staging ? 'Staging' : 'Development') : stateLabel;
+  overviewCert.dataset.state = statusTone === 'valid' && overviewWarning ? 'warning' : statusTone;
+  $('#certificate-banner').dataset.state = statusTone;
+  text('certificate-badge', stateLabel);
+  text('certificate-expires', cert.not_after ? `Expires ${formatTime(cert.not_after)}` : '');
+  text('certificate-mode', cert.staging ? 'ACME staging' : modeLabel || '');
+  $('#certificate-mode').dataset.state = overviewWarning ? 'warning' : 'ready';
+  $('#certificate-mode').hidden = !modeLabel;
+  text('certificate-name', names.join(', ') || '—');
+  text('certificate-issuer', cert.issuer || cert.provider || '—');
+  text('certificate-start', formatTime(cert.not_before));
+  const renewal = { acme: formatTime(cert.renewal_window_start), development: 'On server restart', manual: 'Manual replacement' };
+  text('certificate-renewal', renewal[cert.mode] || '—');
+  text('certificate-event', cert.last_event ? `${cert.last_event.replaceAll('_', ' ')} · ${formatTime(cert.last_event_at)}` : 'No ACME event recorded');
+  text('certificate-serial', cert.serial || '—');
+  text('certificate-error', cert.last_error || '');
+  $('#certificate-error').hidden = !cert.last_error;
+}
+
+function scheduleCharts() {
+  cancelAnimationFrame(chartFrame);
+  chartFrame = requestAnimationFrame(renderTelemetry);
+}
+
+function renderTelemetry() {
+  if (!['overview', 'traffic'].includes(page)) return;
+  const summary = summarizeWindow(metrics, range);
+  const ready = Boolean(summary?.seconds);
+  let failureRate;
+  if (summary?.failureRate != null) {
+    const estimate = summary.estimated.completed || summary.estimated.failures ? '≈' : '';
+    failureRate = estimate + formatPercent(summary.failureRate);
+  }
+  if (page === 'overview') {
+    text('metric-requests', ready ? formatCount(summary.completed, summary.estimated.completed) : '—');
+    text('metric-request-detail', ready ? `${formatNumber(summary.average)} completed/s over window` : 'Collecting samples');
+    text('metric-failures', ready ? formatCount(summary.failures, summary.estimated.failures) : '—');
+    text('metric-failure-detail', failureRate ? `${failureRate} of completed requests` : ready ? 'No completed requests' : 'Collecting samples');
+    text('metric-data', ready ? `${summary.estimated.bytes ? '≈' : ''}${formatBytes(summary.bytes)}` : '—');
+    text('overview-traffic-title', overviewSeries === 'requests' ? 'Request traffic' : 'Response bandwidth');
+    renderChart($('#overview-chart'), $('#overview-legend'), summary, chartSeries[overviewSeries]);
+    return;
+  }
+  const last = summary?.samples.at(-1);
+  text('sample-count', summary ? `${summary.samples.length} samples · ${metrics.sample_interval_seconds}s interval · ${formatDuration(Math.round(summary.seconds))} of data` : 'Waiting for telemetry');
+  text('traffic-average', ready ? formatNumber(summary.average) : '—');
+  text('traffic-peak', ready ? formatNumber(summary.peakRequests) : '—');
+  text('traffic-failures', failureRate || '—');
+  text('traffic-bandwidth', ready ? `${formatBytes(summary.peakBandwidth)}/s` : '—');
+  text('requests-latest', last ? `${formatNumber(last.completed_per_second)} req/s now` : '—');
+  text('bandwidth-latest', last ? `${formatBytes(last.bytes_per_second)}/s now` : '—');
+  text('tunnels-latest', last ? `${formatNumber(last.active_tunnels)} now` : '—');
+  for (const [chart, series] of [['requests', 'requests'], ['bandwidth', 'bandwidth'], ['tunnels', 'tunnels'], ['runtime', runtimeSeries]]) {
+    renderChart($(`#${chart}-chart`), $(`#${chart}-legend`), summary, chartSeries[series]);
+  }
+}
+
+const refreshStatus = sharePending(async () => {
+  try {
+    renderStatus(await api('/api/v1/status'));
+    statusUnavailable = false;
+  } catch (error) {
+    statusUnavailable = true;
+    throw error;
+  } finally {
+    updateConnection(!statusUnavailable);
+    renderRefreshNotice();
+  }
+});
+
+const refreshTelemetry = sharePending(async () => {
+  try {
+    metrics = await api('/api/v1/metrics');
+    telemetryUnavailable = false;
+    scheduleCharts();
+  } catch (error) {
+    telemetryUnavailable = true;
+    throw error;
+  } finally {
+    renderRefreshNotice();
+  }
+});
+
+async function refreshVisibleView(view, manual) {
+  if (view === 'tunnels') await pollReservations(reservationPrefix);
+  if (view === 'access') await pollTokens();
+  if (view === 'dns' && manual) return refreshDNS();
+  return true;
+}
+
+async function refreshLive(manual = false) {
+  const [status, telemetry, view] = await Promise.allSettled([
+    refreshStatus(), refreshTelemetry(), refreshVisibleView(page, manual),
+  ]);
+  if (!manual) return;
+  if (view.status === 'rejected') showToast(view.reason.message);
+  else if (!view.value) showToast('DNS settings changed while you were editing.');
+  else if (status.status === 'fulfilled' && telemetry.status === 'fulfilled') showToast('Refreshed');
 }
 
 async function loadTokens() {
-  const tokens = await api('/api/v1/tokens');
-  tokenRows.replaceChildren();
-  for (const token of tokens || []) {
+  const request = ++tokenRequest;
+  const notice = $('#tokens-error');
+  let tokens;
+  try {
+    tokens = await api('/api/v1/tokens');
+  } catch (error) {
+    if (request !== tokenRequest) return;
+    text('tokens-error', tokenSnapshot ? 'Could not refresh client tokens. Showing the last loaded list.' : 'Could not load client tokens.');
+    notice.hidden = false;
+    if (!tokenSnapshot) $('#tokens-empty').hidden = true;
+    throw error;
+  }
+  if (request !== tokenRequest) return;
+  notice.hidden = true;
+  const fingerprint = JSON.stringify(tokens);
+  if (fingerprint === tokenSnapshot) return;
+  tokenSnapshot = fingerprint;
+  const rows = document.createDocumentFragment();
+  for (const token of tokens) {
     const row = document.createElement('tr');
     cell(row, token.label);
-    cell(row, `${token.prefix}…`, true);
+    cell(row, `${token.prefix}…`, 'mono');
     cell(row, formatTime(token.created_at));
-    cell(row, formatTime(token.last_used_at));
-    const action = cell(row, '');
-    const button = document.createElement('button');
-    button.type = 'button'; button.className = 'revoke'; button.textContent = 'Revoke';
-    button.addEventListener('click', async () => {
-      if (!confirm(`Revoke “${token.label}” and disconnect its tunnels?`)) return;
-      button.disabled = true;
-      try { await api(`/api/v1/tokens/${encodeURIComponent(token.id)}`, { method: 'DELETE' }); await Promise.all([loadTokens(), loadStatus()]); showToast('Token revoked'); }
-      catch (error) { showToast(error.message); button.disabled = false; }
-    });
-    action.append(button); tokenRows.append(row);
+    cell(row, formatTime(token.last_used_at, 'Never'));
+    const revokeId = `revoke-token-${token.id}`;
+    const revoke = actionButton('Revoke', async () => {
+      if (pendingRevocations.has(token.id)) return;
+      if (!await confirmAction(`Revoke ${token.label}?`, 'Clients using this token will disconnect and cannot reconnect with it.', 'Revoke token')) return;
+      pendingRevocations.add(token.id);
+      document.getElementById(revokeId)?.setAttribute('disabled', '');
+      try {
+        await api(`/api/v1/tokens/${encodeURIComponent(token.id)}`, { method: 'DELETE' });
+        refreshStatus().catch(() => {});
+        await loadTokens();
+        showToast('Token revoked');
+      } catch (error) {
+        showToast(error.message);
+      } finally {
+        pendingRevocations.delete(token.id);
+        document.getElementById(revokeId)?.removeAttribute('disabled');
+      }
+    }, pendingRevocations.has(token.id));
+    revoke.id = revokeId;
+    revoke.setAttribute('aria-label', `Revoke ${token.label}`);
+    cell(row, revoke);
+    rows.append(row);
   }
-  $('#tokens-empty').hidden = Boolean(tokens?.length);
+  $('#token-rows').replaceChildren(rows);
+  text('access-managed', formatNumber(tokens.length));
+  text('tokens-empty', 'No managed client tokens.');
+  $('#tokens-empty').hidden = tokens.length > 0;
 }
 
-async function loadDNS() {
-  const config = await api('/api/v1/dns');
-  savedDNS = config;
-  $('#dns-provider').value = config.provider;
-  $('#dns-zone').value = config.zone || '';
-  $('#dns-target').value = config.target || '';
-  updateDNSControls();
+async function loadReservations(prefix = reservationPrefix) {
+  const request = ++reservationRequest;
+  const isCurrent = () => request === reservationRequest && prefix === reservationPrefix;
+  const empty = $('#reservations-empty');
+  const tableBody = $('#reservation-rows');
+  let reservations;
+  try {
+    reservations = await api(`/api/v1/reservations?prefix=${encodeURIComponent(prefix)}`);
+  } catch (error) {
+    if (!isCurrent()) return;
+    if (tableBody.childElementCount === 0) {
+      empty.textContent = `Could not load reservations. ${error.message}`;
+      empty.hidden = false;
+    }
+    throw error;
+  }
+  if (!isCurrent()) return;
+  const emptyMessage = 'No matching reservations.';
+  if (empty.textContent !== emptyMessage) empty.textContent = emptyMessage;
+  empty.hidden = reservations.length > 0;
+  const fingerprint = JSON.stringify(reservations);
+  if (fingerprint === reservationSnapshot) return;
+  reservationSnapshot = fingerprint;
+  const rows = document.createDocumentFragment();
+  offlineReleaseButtons.clear();
+  for (const reservation of reservations) {
+    const row = document.createElement('tr');
+    cell(row, reservation.domain, 'mono domain');
+    cell(row, chip(reservation.connected ? 'Connected' : 'Offline', reservation.connected ? 'online' : 'offline'));
+    cell(row, formatTime(reservation.last_seen_at));
+    const release = actionButton('Release', async () => {
+      if (pendingReleases.has(reservation.domain)) return;
+      if (!await confirmAction(`Release ${reservation.domain}?`, 'Another client can claim this name after its reservation is released.', 'Release domain')) return;
+      pendingReleases.add(reservation.domain);
+      offlineReleaseButtons.get(reservation.domain)?.setAttribute('disabled', '');
+      try {
+        await api(`/api/v1/reservations/${encodeURIComponent(reservation.domain)}`, { method: 'DELETE' });
+        refreshStatus().catch(() => {});
+        await loadReservations();
+        showToast('Reservation released');
+      } catch (error) {
+        showToast(error.message);
+      } finally {
+        pendingReleases.delete(reservation.domain);
+        offlineReleaseButtons.get(reservation.domain)?.removeAttribute('disabled');
+      }
+    }, reservation.connected || pendingReleases.has(reservation.domain));
+    release.setAttribute('aria-label', `Release ${reservation.domain}`);
+    if (!reservation.connected) offlineReleaseButtons.set(reservation.domain, release);
+    cell(row, release);
+    rows.append(row);
+  }
+  tableBody.replaceChildren(rows);
 }
 
 function dnsValues() {
   return { provider: $('#dns-provider').value, zone: $('#dns-zone').value.trim(), target: $('#dns-target').value.trim() };
 }
 
+function dnsMatches(values, config) {
+  return values.provider === config.provider && values.zone === (config.zone || '') && values.target === (config.target || '');
+}
+
 function updateDNSControls() {
-  const values = dnsValues();
-  const cloudflare = values.provider === 'cloudflare';
-  const saved = savedDNS && values.provider === savedDNS.provider && values.zone === (savedDNS.zone || '') && values.target === (savedDNS.target || '');
-  $('#dns-zone').disabled = !cloudflare || dnsBusy;
-  $('#dns-target').disabled = !cloudflare || dnsBusy;
-  $('#dns-provider').disabled = dnsBusy;
-  $('#dns-preview').disabled = dnsBusy || !cloudflare || !saved || !savedDNS.credential_available;
+  const selected = dnsValues();
+  const cloudflare = selected.provider === 'cloudflare';
+  const current = savedDNS && dnsMatches(selected, savedDNS);
+  $('#dns-provider').disabled = dnsBusy || !savedDNS;
+  $('#dns-zone').disabled = !cloudflare || dnsBusy || !savedDNS;
+  $('#dns-target').disabled = !cloudflare || dnsBusy || !savedDNS;
+  $('#dns-form [type="submit"]').disabled = dnsBusy || !savedDNS || current || dnsConflict;
+  $('#dns-preview').disabled = dnsBusy || dnsConflict || !cloudflare || !current || !savedDNS.credential_available;
   $('#dns-reconcile').disabled = $('#dns-preview').disabled || !dnsPlanRevision;
-  $('#dns-form button[type="submit"]').disabled = dnsBusy;
+  $('#dns-reload').hidden = !dnsConflict;
+  $('#dns-reload').disabled = dnsBusy;
+
+  if (!savedDNS) return;
+  $('#dns-manual-help').hidden = cloudflare;
+  const notice = $('#dns-credential');
+  notice.classList.toggle('notice-error', dnsConflict);
+  notice.hidden = !cloudflare && !dnsConflict;
   let message = '';
-  if (cloudflare) {
-    if (!saved) message = 'Save settings before previewing or applying records';
-    else if (!savedDNS.credential_available) message = 'Set TUNNL_CLOUDFLARE_API_TOKEN on the server';
-    else message = 'Cloudflare API token available';
+  if (dnsConflict) {
+    message = 'DNS settings changed on the relay. Copy any edits you want to keep, then discard your draft and reload.';
+  } else if (cloudflare) {
+    if (!current) message = 'Save your settings before previewing records.';
+    else if (!savedDNS.credential_available) message = 'Set TUNNL_CLOUDFLARE_API_TOKEN on the server to preview and apply records.';
+    else message = 'Cloudflare API token available. Preview both names before applying.';
   }
-  $('#dns-credential').textContent = message;
+  text('dns-credential', message);
+}
+
+function displayDNS(config) {
+  if (config.revision !== savedDNS?.revision) clearDNSPlan();
+  savedDNS = config;
+  dnsConflict = false;
+  $('#dns-provider').value = config.provider;
+  $('#dns-zone').value = config.zone || '';
+  $('#dns-target').value = config.target || '';
+  updateDNSControls();
+}
+
+async function loadDNS(preserveEdits = false) {
+  const config = await api('/api/v1/dns');
+  const selected = dnsValues();
+  if (preserveEdits && savedDNS && !dnsMatches(selected, savedDNS) && !dnsMatches(selected, config)) {
+    dnsConflict = config.revision !== savedDNS.revision;
+    return;
+  }
+  displayDNS(config);
+}
+
+async function refreshDNS(discardEdits = false) {
+  if (dnsBusy) throw new Error('Wait for the current DNS operation to finish.');
+  dnsBusy = true;
+  updateDNSControls();
+  try {
+    await loadDNS(!discardEdits);
+    return !dnsConflict;
+  } finally {
+    dnsBusy = false;
+    updateDNSControls();
+  }
 }
 
 function clearDNSPlan() {
   dnsPlanRevision = '';
-  $('#dns-plan').replaceChildren();
+  $('#dns-plan-rows').replaceChildren();
   $('#dns-plan').hidden = true;
 }
 
-async function loadReservations() {
-  const request = ++reservationRequest;
-  const prefix = $('#reservation-prefix').value.trim();
-  const rows = $('#reservation-rows');
-  const search = $('#reservation-form button');
-  let reservations;
-  search.disabled = true;
-  rows.setAttribute('aria-busy', 'true');
-  try { reservations = await api(`/api/v1/reservations?prefix=${encodeURIComponent(prefix)}`); }
-  finally {
-    if (request === reservationRequest) {
-      search.disabled = false;
-      rows.removeAttribute('aria-busy');
-    }
-  }
-  if (request !== reservationRequest || $('#reservation-prefix').value.trim() !== prefix) return;
-  rows.replaceChildren();
-  for (const reservation of reservations) {
+function renderDNSPlan(plan) {
+  const rows = document.createDocumentFragment();
+  for (const change of plan.changes) {
     const row = document.createElement('tr');
-    cell(row, reservation.domain);
-    cell(row, reservation.connected ? 'Connected' : 'Offline');
-    cell(row, formatTime(reservation.last_seen_at));
-    const action = cell(row, '');
-    const button = document.createElement('button');
-    button.type = 'button'; button.className = 'revoke'; button.textContent = 'Release';
-    button.disabled = reservation.connected;
-    button.addEventListener('click', async () => {
-      if (!confirm(`Release “${reservation.domain}” so another client can claim it?`)) return;
-      button.disabled = true;
-      try {
-        await api(`/api/v1/reservations/${encodeURIComponent(reservation.domain)}`, { method: 'DELETE' });
-        await Promise.all([loadReservations(), loadStatus()]);
-        showToast('Reservation released');
-      } catch (error) { showToast(error.message); button.disabled = false; }
-    });
-    action.append(button); rows.append(row);
+    cell(row, chip(change.action, change.action === 'unchanged' ? 'offline' : 'ready'));
+    cell(row, change.name, 'mono');
+    cell(row, change.type, 'mono');
+    cell(row, change.target, 'mono');
+    cell(row, change.proxied ? 'Proxied' : 'DNS only');
+    rows.append(row);
   }
-  $('#reservations-empty').hidden = reservations.length > 0;
+  $('#dns-plan-rows').replaceChildren(rows);
+  text('dns-plan-zone', savedDNS.zone);
+  $('#dns-plan').hidden = false;
 }
 
 $('#token-form').addEventListener('submit', async (event) => {
   event.preventDefault();
-  const button = event.currentTarget.querySelector('button'); button.disabled = true;
+  const label = $('#token-label');
+  const button = event.submitter || $('#token-form button');
+  button.disabled = true;
   try {
-    const created = await api('/api/v1/tokens', { method: 'POST', body: JSON.stringify({ label: $('#token-label').value }) });
-    $('#created-secret').textContent = created.secret; $('#token-label').value = ''; $('#secret-dialog').showModal(); await loadTokens();
-  } catch (error) { showToast(error.message); }
-  finally { button.disabled = false; }
+    const token = await api('/api/v1/tokens', { method: 'POST', body: JSON.stringify({ label: label.value }) });
+    label.value = '';
+    text('created-secret', token.secret);
+    $('#secret-dialog').showModal();
+    await loadTokens();
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    button.disabled = false;
+  }
 });
 
 $('#copy-secret').addEventListener('click', async () => {
-  try { await navigator.clipboard.writeText($('#created-secret').textContent); showToast('Copied to clipboard'); }
-  catch { showToast('Select the token and copy it manually'); }
+  try {
+    await navigator.clipboard.writeText($('#created-secret').textContent);
+    showToast('Token copied');
+  } catch {
+    showToast('Select the token and copy it manually');
+  }
 });
-$('#secret-dialog').addEventListener('close', () => { $('#created-secret').textContent = ''; });
+$('#secret-dialog').addEventListener('close', () => text('created-secret', ''));
 
-$('#reservation-form').addEventListener('submit', async (event) => {
+$('#reservation-form').addEventListener('submit', (event) => {
   event.preventDefault();
-  try { await loadReservations(); }
-  catch (error) { showToast(error.message); }
+  reservationPrefix = $('#reservation-prefix').value.trim();
+  loadReservations().catch((error) => showToast(error.message));
 });
 
 $('#dns-form').addEventListener('submit', async (event) => {
   event.preventDefault();
-  const values = dnsValues();
-  dnsBusy = true; updateDNSControls(); clearDNSPlan();
+  const selected = dnsValues();
+  if (dnsBusy || dnsConflict || !savedDNS || dnsMatches(selected, savedDNS)) return;
+  dnsBusy = true;
+  clearDNSPlan();
+  updateDNSControls();
   try {
-    await api('/api/v1/dns', { method: 'PUT', body: JSON.stringify(values) });
-    await loadDNS(); showToast('DNS settings saved');
-  } catch (error) { showToast(error.message); }
-  finally { dnsBusy = false; updateDNSControls(); }
+    const body = JSON.stringify({ ...selected, revision: savedDNS.revision });
+    displayDNS(await api('/api/v1/dns', { method: 'PUT', body }));
+    showToast('DNS settings saved');
+  } catch (error) {
+    if (error.status === 409) dnsConflict = true;
+    showToast(error.message);
+  } finally {
+    dnsBusy = false;
+    updateDNSControls();
+  }
 });
 
 $('#dns-preview').addEventListener('click', async () => {
-  dnsBusy = true; updateDNSControls(); clearDNSPlan();
+  dnsBusy = true;
+  clearDNSPlan();
+  updateDNSControls();
   try {
     const plan = await api('/api/v1/dns/plan');
     if (plan.config_revision !== savedDNS.revision) {
@@ -322,50 +569,79 @@ $('#dns-preview').addEventListener('click', async () => {
       return;
     }
     dnsPlanRevision = plan.revision;
-    for (const change of plan.changes) {
-      const item = document.createElement('li');
-      item.textContent = `${change.action} ${change.type} ${change.name} → ${change.target} (${change.proxied ? 'proxied' : 'DNS only'})`;
-      $('#dns-plan').append(item);
-    }
-    $('#dns-plan').hidden = false;
+    renderDNSPlan(plan);
   } catch (error) {
     await loadDNS().catch(() => {});
     showToast(error.message);
+  } finally {
+    dnsBusy = false;
+    updateDNSControls();
   }
-  finally { dnsBusy = false; updateDNSControls(); }
 });
 
 $('#dns-reconcile').addEventListener('click', async () => {
-  dnsBusy = true; updateDNSControls();
+  dnsBusy = true;
+  updateDNSControls();
   try {
     const result = await api('/api/v1/dns/reconcile', { method: 'POST', body: JSON.stringify({ revision: dnsPlanRevision }) });
-    clearDNSPlan(); showToast(result.message);
+    clearDNSPlan();
+    showToast(result.message);
   } catch (error) {
     clearDNSPlan();
-    if (error.status === 409) {
-      try { await loadDNS(); }
-      catch { showToast('Reload DNS settings before previewing again.'); return; }
-    }
+    if (error.status === 409) await loadDNS().catch(() => {});
+    showToast(error.message);
+  } finally {
+    dnsBusy = false;
+    updateDNSControls();
+  }
+});
+
+$('#dns-form').addEventListener('input', () => {
+  clearDNSPlan();
+  updateDNSControls();
+});
+
+$('#dns-reload').addEventListener('click', () => refreshDNS(true).catch((error) => showToast(error.message)));
+
+$('#logout').addEventListener('click', async () => {
+  try {
+    await api('/logout', { method: 'POST', body: '{}' });
+    location.href = '/login';
+  } catch (error) {
     showToast(error.message);
   }
-  finally { dnsBusy = false; updateDNSControls(); }
 });
 
-$('#dns-form').addEventListener('input', () => { clearDNSPlan(); updateDNSControls(); });
-$('#logout').addEventListener('click', async () => {
-  try { await api('/logout', { method: 'POST', body: '{}' }); location.href = '/login'; }
-  catch (error) { showToast(error.message); }
-});
+for (const button of $$('[data-range]')) {
+  button.addEventListener('click', () => {
+    range = Number(button.dataset.range);
+    for (const control of $$('[data-range]')) control.setAttribute('aria-pressed', Number(control.dataset.range) === range);
+    scheduleCharts();
+  });
+}
 
-async function refreshLive() {
-  try { await Promise.all([loadStatus(), loadMetrics()]); }
-  catch (error) {
-    $('#last-refresh').textContent = 'refresh failed';
-    $('#server-health').dataset.state = 'warning';
-    $('#health-label').textContent = 'Admin API unavailable';
-    throw error;
+function bindSeries(id, select) {
+  const buttons = $$(`#${id} button`);
+  for (const button of buttons) {
+    button.addEventListener('click', () => {
+      select(button.dataset.series);
+      for (const control of buttons) control.setAttribute('aria-pressed', control === button);
+      scheduleCharts();
+    });
   }
 }
 
-Promise.all([refreshLive(), loadTokens(), loadDNS(), loadReservations()]).catch((error) => showToast(error.message));
-setInterval(() => refreshLive().catch(() => {}), 5000);
+bindSeries('overview-series', (series) => { overviewSeries = series; });
+bindSeries('runtime-series', (series) => { runtimeSeries = series; });
+$('#refresh').addEventListener('click', () => refreshLive(true));
+$('.skip-link').addEventListener('click', (event) => {
+  event.preventDefault();
+  focusPageHeading();
+});
+window.addEventListener('hashchange', () => showPage(true));
+const chartSizes = new ResizeObserver(scheduleCharts);
+for (const chart of $$('.chart')) chartSizes.observe(chart);
+
+showPage();
+refreshLive();
+setInterval(refreshLive, 5000);

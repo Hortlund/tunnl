@@ -210,6 +210,15 @@ func (s *Server) SetDNS(ctx context.Context, config admin.DNSConfig) (admin.DNSC
 	}
 	s.dnsMu.Lock()
 	defer s.dnsMu.Unlock()
+	if config.Revision != "" {
+		current, err := s.DNS(ctx)
+		if err != nil {
+			return admin.DNSConfig{}, err
+		}
+		if config.Revision != current.Revision {
+			return admin.DNSConfig{}, admin.ErrStaleDNSConfig
+		}
+	}
 	if err := s.store.SetDNSConfig(ctx, store.DNSConfig{Provider: config.Provider, Zone: config.Zone, Target: config.Target}); err != nil {
 		return admin.DNSConfig{}, err
 	}

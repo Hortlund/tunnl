@@ -6,6 +6,7 @@ import (
 )
 
 var ErrStaleDNSPlan = errors.New("DNS settings or Cloudflare records changed. Preview again before applying records")
+var ErrStaleDNSConfig = errors.New("DNS settings changed on the relay")
 
 type Status struct {
 	Version          string            `json:"version"`
@@ -62,6 +63,10 @@ type Metrics struct {
 
 type MetricSample struct {
 	Timestamp         time.Time `json:"timestamp"`
+	IntervalSeconds   float64   `json:"interval_seconds"`
+	CompletedRequests uint64    `json:"completed_requests"`
+	FailedRequests    uint64    `json:"failed_requests"`
+	ResponseBytes     uint64    `json:"response_bytes"`
 	ActiveTunnels     int       `json:"active_tunnels"`
 	RequestsPerSecond float64   `json:"requests_per_second"`
 	FailuresPerSecond float64   `json:"failures_per_second"`

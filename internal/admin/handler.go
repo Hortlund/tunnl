@@ -78,6 +78,8 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("POST /logout", h.requireAuth(h.logout))
 	mux.HandleFunc("GET /assets/app.css", h.asset("web/app.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /assets/app.js", h.asset("web/app.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /assets/telemetry.js", h.asset("web/telemetry.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /assets/mark.svg", h.asset("web/mark.svg", "image/svg+xml"))
 	mux.HandleFunc("GET /favicon.ico", func(writer http.ResponseWriter, _ *http.Request) {
 		writer.WriteHeader(http.StatusNoContent)
 	})
@@ -284,6 +286,10 @@ func (h *Handler) setDNS(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	result, err := h.backend.SetDNS(request.Context(), body)
+	if errors.Is(err, ErrStaleDNSConfig) {
+		writeError(writer, http.StatusConflict, err.Error())
+		return
+	}
 	if err != nil {
 		writeError(writer, http.StatusBadRequest, err.Error())
 		return

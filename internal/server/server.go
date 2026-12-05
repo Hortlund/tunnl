@@ -546,7 +546,9 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 		stream.CancelRead(3)
 		s.metrics.failedRequests.Add(1)
 		s.logger.Debug("public response ended", "domain", domain, "error", err)
+		return
 	}
+	s.metrics.successfulRequests.Add(1)
 }
 
 type flushingWriter struct {

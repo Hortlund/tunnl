@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -176,6 +178,50 @@ func TestReconcileDNSRejectsSavedSettingsChangedAfterReview(t *testing.T) {
 	}
 	if _, err := service.ReconcileDNS(ctx, current.Revision+".records"); err == nil || !strings.Contains(err.Error(), "TUNNL_CLOUDFLARE_API_TOKEN is not configured") {
 		t.Fatalf("reconcile current revision returned %v, want the provider's missing-credential error", err)
+	}
+}
+
+func TestAdminSaveDNSRejectsStaleRevision(t *testing.T) {
+	t.Parallel()
+	token := strings.Repeat("a", 32)
+	service, err := New(Config{
+		HTTPAddr: "127.0.0.1:0", QUICAddr: "127.0.0.1:0", BaseDomain: "tunnl.test", Database: ":memory:",
+		AdminAddr: "127.0.0.1:0", AdminToken: token,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	ctx := context.Background()
+	initial, err := service.DNS(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := service.SetDNS(ctx, admin.DNSConfig{Provider: "cloudflare", Zone: "tunnl.test", Target: "203.0.113.10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	put := func(revision string) *httptest.ResponseRecorder {
+		body := fmt.Sprintf(`{"provider":"cloudflare","zone":"tunnl.test","target":"203.0.113.11","revision":%q}`, revision)
+		request := httptest.NewRequest(http.MethodPut, "/api/v1/dns", strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		service.admin.ServeHTTP(response, request)
+		return response
+	}
+	if response := put(initial.Revision); response.Code != http.StatusConflict {
+		t.Fatalf("stale write returned %d: %s", response.Code, response.Body)
+	}
+	if saved, err := service.DNS(ctx); err != nil || saved.Target != current.Target {
+		t.Fatalf("stale write changed the saved configuration: %+v, %v", saved, err)
+	}
+	if response := put(current.Revision); response.Code != http.StatusOK {
+		t.Fatalf("current write returned %d: %s", response.Code, response.Body)
+	}
+	if saved, err := service.DNS(ctx); err != nil || saved.Target != "203.0.113.11" {
+		t.Fatalf("current write did not save the requested target: %+v, %v", saved, err)
 	}
 }
 
