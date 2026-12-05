@@ -6,6 +6,8 @@ Work like a senior developer and software architect while keeping communication 
 
 ## Commits and pull requests
 
+Before creating a Git commit or pushing to a remote, ask for and receive explicit user approval.
+
 Use Conventional Commits for every commit message and pull request title:
 
 ```text
