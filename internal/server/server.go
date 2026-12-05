@@ -375,7 +375,9 @@ func (s *Server) handleTunnel(ctx context.Context, conn *quic.Conn, handshakeDon
 	if s.config.PublicPort != 0 && s.config.PublicPort != 443 {
 		publicURL += fmt.Sprintf(":%d", s.config.PublicPort)
 	}
-	if err := encoder.Encode(protocol.Welcome{OK: true, Domain: domain, URL: publicURL}); err != nil {
+	if err := encoder.Encode(protocol.Welcome{
+		OK: true, Domain: domain, URL: publicURL, ResponseSource: value.reportsResponseSource,
+	}); err != nil {
 		return
 	}
 	cancel()
@@ -416,7 +418,10 @@ func (s *Server) registerTunnel(ctx context.Context, conn *quic.Conn, hello prot
 	if err != nil {
 		return nil, err
 	}
-	value := &session{domain: domain, tokenHash: tokenHash, remote: conn.RemoteAddr().String(), connectedAt: time.Now().UTC(), conn: conn}
+	value := &session{
+		domain: domain, tokenHash: tokenHash, remote: conn.RemoteAddr().String(),
+		connectedAt: time.Now().UTC(), conn: conn, reportsResponseSource: hello.ResponseSource,
+	}
 	s.registry.register(value)
 	return value, nil
 }
@@ -496,7 +501,7 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 	}
 	streamCtx, cancel := context.WithTimeout(request.Context(), 15*time.Second)
 	defer cancel()
-	stream, err := s.registry.open(streamCtx, domain)
+	stream, reportsResponseSource, err := s.registry.open(streamCtx, domain)
 	if err != nil {
 		s.metrics.failedRequests.Add(1)
 		http.Error(writer, "tunnel is offline", http.StatusBadGateway)
@@ -522,15 +527,13 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 
 	requestWrite := make(chan error, 1)
 	go func() { requestWrite <- outgoing.Write(stream) }()
-	headerReader := &io.LimitedReader{R: stream, N: protocol.MaxHTTPHeaderBytes}
-	response, err := http.ReadResponse(bufio.NewReader(headerReader), outgoing)
+	response, originResponse, err := readTunnelResponse(stream, outgoing, reportsResponseSource)
 	if err != nil {
 		s.metrics.failedRequests.Add(1)
 		finishRequestWrite(request, stream, requestWrite)
 		http.Error(writer, "tunnel response failed", http.StatusBadGateway)
 		return
 	}
-	headerReader.N = math.MaxInt64
 	defer finishRequestWrite(request, stream, requestWrite)
 	defer response.Body.Close()
 	// The relay controls indexing for public tunnel URLs.
@@ -553,7 +556,33 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 		s.logger.Debug("public response ended", "domain", domain, "error", err)
 		return
 	}
-	s.metrics.successfulRequests.Add(1)
+	if originResponse {
+		s.metrics.originResponses.Add(1)
+	} else {
+		s.metrics.otherResponses.Add(1)
+	}
+}
+
+func readTunnelResponse(stream io.Reader, request *http.Request, reportsResponseSource bool) (*http.Response, bool, error) {
+	var fromOrigin bool
+	if reportsResponseSource {
+		var err error
+		fromOrigin, err = protocol.ReadResponseSource(stream)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	headerReader := &io.LimitedReader{R: stream, N: protocol.MaxHTTPHeaderBytes}
+	response, err := http.ReadResponse(bufio.NewReader(headerReader), request)
+	if err != nil {
+		return nil, false, err
+	}
+	headerReader.N = math.MaxInt64
+	if !reportsResponseSource {
+		// A legacy client can generate a 502 when its local app cannot respond.
+		fromOrigin = response.StatusCode != http.StatusBadGateway
+	}
+	return response, fromOrigin, nil
 }
 
 type flushingWriter struct {

@@ -114,11 +114,12 @@ func (c *Client) Run(ctx context.Context) error {
 	if domain == "" && !c.config.DisableState {
 		domain = loadDomain(stateKey)
 	}
-	if err := json.NewEncoder(control).Encode(protocol.Hello{
-		Version: protocol.Version,
-		Token:   c.config.Token,
-		Domain:  domain,
-		Mode:    "http",
+	if err := protocol.WriteHello(control, protocol.Hello{
+		Version:        protocol.Version,
+		Token:          c.config.Token,
+		Domain:         domain,
+		Mode:           "http",
+		ResponseSource: true,
 	}); err != nil {
 		return fmt.Errorf("send handshake: %w", err)
 	}
@@ -167,7 +168,7 @@ func (c *Client) Run(ctx context.Context) error {
 			}
 			return fmt.Errorf("accept tunnel stream: %w", err)
 		}
-		go c.handleStream(stream)
+		go c.handleStream(stream, welcome.ResponseSource)
 	}
 }
 
@@ -190,7 +191,7 @@ func (c *Client) heartbeat(ctx context.Context, control *quic.Stream) error {
 	}
 }
 
-func (c *Client) handleStream(stream *quic.Stream) {
+func (c *Client) handleStream(stream *quic.Stream, reportResponseSource bool) {
 	defer stream.Close()
 	headerReader := &io.LimitedReader{R: stream, N: protocol.MaxHTTPHeaderBytes}
 	request, err := http.ReadRequest(bufio.NewReader(headerReader))
@@ -214,10 +215,19 @@ func (c *Client) handleStream(stream *quic.Stream) {
 	response, err := c.transport.RoundTrip(request)
 	if err != nil {
 		c.config.Logger.Warn("local service request failed", "target", c.config.Target.Redacted(), "error", err)
+	} else {
+		defer response.Body.Close()
+	}
+	if reportResponseSource {
+		if writeErr := protocol.WriteResponseSource(stream, err == nil); writeErr != nil {
+			c.config.Logger.Debug("tunnel response ended", "error", writeErr)
+			return
+		}
+	}
+	if err != nil {
 		writeErrorResponse(stream, http.StatusBadGateway, "local service unavailable")
 		return
 	}
-	defer response.Body.Close()
 	if err := response.Write(stream); err != nil && !errors.Is(err, io.EOF) {
 		c.config.Logger.Debug("tunnel response ended", "error", err)
 	}

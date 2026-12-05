@@ -3,6 +3,8 @@ package protocol
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 )
@@ -32,5 +34,61 @@ func TestControlReaderRejectsAFrameOverItsBudget(t *testing.T) {
 	var control Control
 	if err := NewControlReader(input).Decode(&control); err == nil || !strings.Contains(err.Error(), "size limit") {
 		t.Fatalf("oversized frame error = %v", err)
+	}
+}
+
+func TestWriteHelloPreservesLegacyFrameBudget(t *testing.T) {
+	hello := Hello{Version: Version, Mode: "http", Domain: "review", Token: "<"}
+	legacy, err := json.Marshal(hello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	largeToken := hello.Token + strings.Repeat("x", maxFrameBytes-len(legacy))
+	for _, test := range []struct {
+		name  string
+		token string
+		want  bool
+	}{
+		{"ordinary frame", "short-token", true},
+		{"legacy limit", largeToken, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			hello.Token = test.token
+			hello.ResponseSource = true
+			var stream bytes.Buffer
+			if err := WriteHello(&stream, hello); err != nil {
+				t.Fatal(err)
+			}
+			if stream.Len() > maxFrameBytes+1 {
+				t.Fatalf("wire frame is %d bytes", stream.Len())
+			}
+			var decoded Hello
+			if err := NewControlReader(&stream).Decode(&decoded); err != nil {
+				t.Fatal(err)
+			}
+			if decoded.Token != test.token || decoded.ResponseSource != test.want {
+				t.Fatalf("confirmed source = %v, want %v; token preserved = %v", decoded.ResponseSource, test.want, decoded.Token == test.token)
+			}
+		})
+	}
+}
+
+func TestResponseSourceConsumesOnlyThePrefix(t *testing.T) {
+	for _, origin := range []bool{false, true} {
+		var stream bytes.Buffer
+		if err := WriteResponseSource(&stream, origin); err != nil {
+			t.Fatal(err)
+		}
+		stream.WriteString("HTTP response")
+		decoded, err := ReadResponseSource(&stream)
+		if err != nil || decoded != origin || stream.String() != "HTTP response" {
+			t.Fatalf("source = %v, want %v; remainder = %q; error = %v", decoded, origin, stream.String(), err)
+		}
+	}
+	if _, err := ReadResponseSource(strings.NewReader("")); !errors.Is(err, io.EOF) {
+		t.Fatalf("missing source error = %v", err)
+	}
+	if _, err := ReadResponseSource(strings.NewReader("H")); err == nil {
+		t.Fatal("invalid source accepted")
 	}
 }
