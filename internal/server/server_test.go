@@ -2,10 +2,13 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Hortlund/tunnl/internal/admin"
 )
 
 func TestConstantTimeEqual(t *testing.T) {
@@ -48,12 +51,16 @@ func TestForwardingHeadersRejectSpoofing(t *testing.T) {
 	request.Header.Set("X-Forwarded-For", "198.51.100.9")
 	request.Header.Set("Forwarded", "for=198.51.100.9")
 	request.Header.Set("X-Real-IP", "198.51.100.9")
+	request.Header.Set("X-Forwarded-Proto", "https")
 	addForwardingHeaders(request, false)
 	if got := request.Header.Get("X-Forwarded-For"); got != "203.0.113.7" {
 		t.Fatalf("X-Forwarded-For = %q, want direct peer address", got)
 	}
 	if request.Header.Get("Forwarded") != "" || request.Header.Get("X-Real-IP") != "" {
 		t.Fatal("untrusted forwarding headers were preserved")
+	}
+	if got := request.Header.Get("X-Forwarded-Proto"); got != "http" {
+		t.Fatalf("untrusted forwarded scheme = %q, want http", got)
 	}
 }
 
@@ -65,9 +72,13 @@ func TestForwardingHeadersFromTrustedProxy(t *testing.T) {
 	}
 	request.RemoteAddr = "203.0.113.7:1234"
 	request.Header.Set("X-Forwarded-For", "198.51.100.9")
+	request.Header.Set("X-Forwarded-Proto", "https")
 	addForwardingHeaders(request, true)
 	if got := request.Header.Get("X-Forwarded-For"); got != "198.51.100.9, 203.0.113.7" {
 		t.Fatalf("X-Forwarded-For = %q", got)
+	}
+	if got := request.Header.Get("X-Forwarded-Proto"); got != "https" {
+		t.Fatalf("trusted forwarded scheme = %q, want https", got)
 	}
 }
 
@@ -83,6 +94,88 @@ func TestAdminListenerDefaultsToLoopback(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "loopback") {
 		t.Fatalf("remote admin listener error = %v", err)
+	}
+}
+
+func TestServerRejectsInvalidListenerAddresses(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		set  func(*Config)
+		want string
+	}{
+		{"HTTP missing port", func(config *Config) { config.HTTPAddr = "localhost" }, "invalid HTTP listen address"},
+		{"HTTP host with whitespace", func(config *Config) { config.HTTPAddr = "localhost :8080" }, "invalid HTTP listen host"},
+		{"HTTPS out-of-range port", func(config *Config) { config.HTTPSAddr = ":70000" }, "invalid HTTPS listen port"},
+		{"QUIC invalid port", func(config *Config) { config.QUICAddr = "[::1]:-1" }, "invalid QUIC listen port"},
+		{"QUIC malformed IPv6 host", func(config *Config) { config.QUICAddr = "[2001:::1]:8443" }, "invalid QUIC listen host"},
+		{"admin missing port", func(config *Config) { config.AdminAddr = "localhost" }, "invalid admin listen address"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config := Config{HTTPAddr: "127.0.0.1:0", QUICAddr: "127.0.0.1:0", BaseDomain: "tunnl.test", Database: ":memory:", AuthTokens: []string{"test"}}
+			test.set(&config)
+			service, err := New(config)
+			if service != nil {
+				defer service.Close()
+			}
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("New returned %v, want %s", err, test.want)
+			}
+		})
+	}
+}
+
+func TestValidateListenersAcceptsSupportedAddressForms(t *testing.T) {
+	t.Parallel()
+	config := Config{HTTPAddr: ":http", HTTPSAddr: "Web_Node.example.test.:0", QUICAddr: "[fe80::1%test0]:8443", AdminAddr: "[::1]:9090"}
+	if err := validateListeners(config); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestServerAllowsLocalhostBaseDomainWithoutACME(t *testing.T) {
+	t.Parallel()
+	config := Config{HTTPAddr: "127.0.0.1:0", QUICAddr: "127.0.0.1:0", BaseDomain: "localhost", Database: ":memory:", AuthTokens: []string{"test"}}
+	service, err := New(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	config.ACMEEnabled = true
+	if _, err := New(config); err == nil || !strings.Contains(err.Error(), "automatic ACME requires a fully qualified base domain") {
+		t.Fatalf("localhost with automatic ACME returned %v", err)
+	}
+}
+
+func TestReconcileDNSRejectsSavedSettingsChangedAfterReview(t *testing.T) {
+	t.Parallel()
+	service, err := New(Config{HTTPAddr: "127.0.0.1:0", QUICAddr: "127.0.0.1:0", BaseDomain: "tunnl.test", Database: ":memory:", AuthTokens: []string{"test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	ctx := context.Background()
+	config := admin.DNSConfig{Provider: "cloudflare", Zone: "tunnl.test", Target: "203.0.113.10"}
+	previous, err := service.SetDNS(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Target = "203.0.113.11"
+	current, err := service.SetDNS(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if previous.Revision == current.Revision || previous.Revision == "" {
+		t.Fatal("different DNS targets share a revision")
+	}
+	if _, err := service.ReconcileDNS(ctx, previous.Revision+".records"); !errors.Is(err, admin.ErrStaleDNSPlan) {
+		t.Fatalf("reconcile stale revision returned %v", err)
+	}
+	if _, err := service.ReconcileDNS(ctx, current.Revision); !errors.Is(err, admin.ErrStaleDNSPlan) {
+		t.Fatalf("reconcile config revision without a reviewed record state returned %v", err)
+	}
+	if _, err := service.ReconcileDNS(ctx, current.Revision+".records"); err == nil || !strings.Contains(err.Error(), "TUNNL_CLOUDFLARE_API_TOKEN is not configured") {
+		t.Fatalf("reconcile current revision returned %v, want the provider's missing-credential error", err)
 	}
 }
 
@@ -105,13 +198,13 @@ func TestManagedClientTokenAuthenticationAndRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !service.authenticate(ctx, created.Secret) {
+	if valid, err := service.authenticate(ctx, created.Secret); err != nil || !valid {
 		t.Fatal("managed client token was rejected")
 	}
 	if err := service.RevokeToken(ctx, created.ID); err != nil {
 		t.Fatal(err)
 	}
-	if service.authenticate(ctx, created.Secret) {
+	if valid, err := service.authenticate(ctx, created.Secret); err != nil || valid {
 		t.Fatal("revoked managed client token was accepted")
 	}
 }

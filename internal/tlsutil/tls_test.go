@@ -2,11 +2,42 @@ package tlsutil
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
+	"math/big"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestCheckACMEStorage(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	storage := filepath.Join(root, "acme")
+	if err := CheckACMEStorage(storage); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(storage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("ACME storage check left %d temporary files", len(entries))
+	}
+	file := filepath.Join(root, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckACMEStorage(file); err == nil || !strings.Contains(err.Error(), "create ACME storage") {
+		t.Fatalf("check ACME storage on a regular file returned %v", err)
+	}
+}
 
 func TestNewSourceGeneratesDevelopmentWildcard(t *testing.T) {
 	t.Parallel()
@@ -59,6 +90,44 @@ func TestNewSourceRejectsIncompleteManualCertificate(t *testing.T) {
 	_, err := NewSource(context.Background(), Options{BaseDomain: "tunnl.test", CertPath: "certificate.pem"})
 	if err == nil || !strings.Contains(err.Error(), "both TLS certificate and key") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestNewSourceAcceptsManualCertificateWithExplicitNames(t *testing.T) {
+	t.Parallel()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	certificate := &x509.Certificate{
+		SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+		DNSNames: []string{"relay.tunnl.test", "demo.tunnl.test"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, certificate, certificate, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := t.TempDir()
+	certPath, keyPath := filepath.Join(directory, "certificate.pem"), filepath.Join(directory, "key.pem")
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source, err := NewSource(context.Background(), Options{BaseDomain: "tunnl.test", CertPath: certPath, KeyPath: keyPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	status := source.Status()
+	if status.Mode != "manual" || status.State != "valid" || len(status.Names) != 2 {
+		t.Fatalf("unexpected manual certificate status: %#v", status)
 	}
 }
 

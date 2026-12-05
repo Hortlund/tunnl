@@ -15,6 +15,10 @@ import (
 
 func runAdmin(args []string) error {
 	flags := flag.NewFlagSet("tunnld admin", flag.ContinueOnError)
+	flags.Usage = func() {
+		fmt.Fprintln(flags.Output(), "Usage: tunnld admin [flags] <status|metrics|tokens|reservations|dns>")
+		flags.PrintDefaults()
+	}
 	adminURL := flags.String("url", envOr("TUNNL_ADMIN_URL", "http://127.0.0.1:9090"), "admin API URL")
 	adminToken := flags.String("token", os.Getenv("TUNNL_ADMIN_TOKEN"), "admin API token")
 	jsonOutput := flags.Bool("json", false, "print JSON output")
@@ -23,7 +27,7 @@ func runAdmin(args []string) error {
 	}
 	command := flags.Args()
 	if len(command) == 0 {
-		return errors.New("admin command required: status, metrics, tokens, or dns")
+		return errors.New("admin command required: status, metrics, tokens, reservations, or dns")
 	}
 	client, err := admin.NewClient(*adminURL, *adminToken)
 	if err != nil {
@@ -64,10 +68,54 @@ func runAdmin(args []string) error {
 		return nil
 	case "tokens":
 		return runAdminTokens(ctx, client, command[1:], *jsonOutput)
+	case "reservations":
+		return runAdminReservations(ctx, client, command[1:], *jsonOutput)
 	case "dns":
 		return runAdminDNS(ctx, client, command[1:], *jsonOutput)
 	default:
 		return fmt.Errorf("unknown admin command %q", command[0])
+	}
+}
+
+func runAdminReservations(ctx context.Context, client *admin.Client, args []string, jsonOutput bool) error {
+	if len(args) == 0 {
+		return errors.New("reservation command required: list or release")
+	}
+	switch args[0] {
+	case "list":
+		flags := flag.NewFlagSet("tunnld admin reservations list", flag.ContinueOnError)
+		prefix := flags.String("prefix", "", "filter the first 100 matches by domain prefix")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		reservations, err := client.Reservations(ctx, *prefix)
+		if err != nil {
+			return err
+		}
+		if jsonOutput {
+			return printJSON(reservations)
+		}
+		if len(reservations) == 0 {
+			fmt.Println("No matching reservations")
+			return nil
+		}
+		writer := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(writer, "DOMAIN\tCONNECTED\tLAST CONNECTED")
+		for _, value := range reservations {
+			fmt.Fprintf(writer, "%s\t%t\t%s\n", value.Domain, value.Connected, formatAdminTime(&value.LastSeen))
+		}
+		return writer.Flush()
+	case "release":
+		if len(args) != 2 {
+			return errors.New("provide the offline reservation's domain label to release")
+		}
+		if err := client.ReleaseReservation(ctx, args[1]); err != nil {
+			return err
+		}
+		fmt.Println("Domain reservation released")
+		return nil
+	default:
+		return fmt.Errorf("unknown reservation command %q", args[0])
 	}
 }
 
@@ -148,7 +196,7 @@ func runAdminTokens(ctx context.Context, client *admin.Client, args []string, js
 
 func runAdminDNS(ctx context.Context, client *admin.Client, args []string, jsonOutput bool) error {
 	if len(args) == 0 {
-		return errors.New("DNS command required: show, set, or reconcile")
+		return errors.New("DNS command required: show, set, plan, or reconcile")
 	}
 	switch args[0] {
 	case "show":
@@ -178,8 +226,38 @@ func runAdminDNS(ctx context.Context, client *admin.Client, args []string, jsonO
 		}
 		fmt.Println("DNS settings saved")
 		return nil
+	case "plan":
+		plan, err := client.PlanDNS(ctx)
+		if err != nil {
+			return err
+		}
+		if jsonOutput {
+			return printJSON(plan)
+		}
+		writer := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(writer, "ACTION\tNAME\tTYPE\tTARGET\tPROXY")
+		for _, change := range plan.Changes {
+			proxy := "DNS only"
+			if change.Proxied {
+				proxy = "Proxied"
+			}
+			fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\n", change.Action, change.Name, change.Type, change.Target, proxy)
+		}
+		if err := writer.Flush(); err != nil {
+			return err
+		}
+		fmt.Printf("\nRun tunnld admin with the same URL and credentials, followed by:\n  dns reconcile --revision %s\n", plan.Revision)
+		return nil
 	case "reconcile":
-		result, err := client.ReconcileDNS(ctx)
+		flags := flag.NewFlagSet("tunnld admin dns reconcile", flag.ContinueOnError)
+		revision := flags.String("revision", "", "revision printed by tunnld admin dns plan")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 || *revision == "" {
+			return errors.New("run tunnld admin dns plan and pass its revision with --revision")
+		}
+		result, err := client.ReconcileDNS(ctx, *revision)
 		if err != nil {
 			return err
 		}

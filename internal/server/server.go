@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"strings"
@@ -27,7 +28,10 @@ import (
 	"github.com/Hortlund/tunnl/internal/tlsutil"
 )
 
-var errTunnelOffline = errors.New("tunnel is offline")
+var (
+	errTunnelOffline  = errors.New("tunnel is offline")
+	errAuthentication = errors.New("authentication failed")
+)
 
 type Config struct {
 	HTTPAddr           string
@@ -41,6 +45,7 @@ type Config struct {
 	HeartbeatTimeout   time.Duration
 	TLSCert            string
 	TLSKey             string
+	RequireTLS         bool
 	ACMEEnabled        bool
 	ACMEEmail          string
 	ACMEStorage        string
@@ -60,11 +65,21 @@ type Server struct {
 	logger            *slog.Logger
 	admin             http.Handler
 	certificateSource *tlsutil.Source
+	tokenMu           sync.Mutex
+	dnsMu             sync.Mutex
 }
 
 func New(config Config) (*Server, error) {
-	if config.BaseDomain == "" || config.Database == "" {
-		return nil, errors.New("base domain and database are required")
+	baseDomain, err := names.BaseDomain(config.BaseDomain)
+	if err != nil {
+		return nil, err
+	}
+	config.BaseDomain = baseDomain
+	if config.Database == "" {
+		return nil, errors.New("database path is required")
+	}
+	if config.PublicPort < 0 || config.PublicPort > 65535 {
+		return nil, errors.New("public port must be between 0 and 65535")
 	}
 	if config.HTTPAddr == "" && config.HTTPSAddr == "" {
 		return nil, errors.New("at least one HTTP listener is required")
@@ -72,9 +87,24 @@ func New(config Config) (*Server, error) {
 	if config.QUICAddr == "" {
 		return nil, errors.New("QUIC address is required")
 	}
+	if err := validateListeners(config); err != nil {
+		return nil, err
+	}
+	if (config.TLSCert == "") != (config.TLSKey == "") {
+		return nil, errors.New("both TLS certificate and key are required")
+	}
+	if config.RequireTLS && !config.ACMEEnabled && config.TLSCert == "" {
+		return nil, errors.New("configure automatic ACME or supply a TLS certificate and key")
+	}
+	if config.ACMEStaging && !config.ACMEEnabled {
+		return nil, errors.New("ACME staging requires automatic ACME")
+	}
 	if config.ACMEEnabled {
 		if config.TLSCert != "" || config.TLSKey != "" {
 			return nil, errors.New("automatic ACME and manual TLS certificate files are mutually exclusive")
+		}
+		if !strings.Contains(config.BaseDomain, ".") {
+			return nil, errors.New("automatic ACME requires a fully qualified base domain such as example.com")
 		}
 		if config.ACMEEmail == "" {
 			return nil, errors.New("ACME account email is required when automatic ACME is enabled")
@@ -86,13 +116,9 @@ func New(config Config) (*Server, error) {
 			return nil, errors.New("Cloudflare API token is required for ACME DNS-01")
 		}
 	}
-	if config.AdminAddr != "" && !config.AdminAllowRemote {
-		host, _, err := net.SplitHostPort(config.AdminAddr)
-		if err != nil {
-			return nil, errors.New("admin address must include a host and port")
-		}
-		if host != "localhost" && (net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback()) {
-			return nil, errors.New("admin listener must bind to loopback unless --admin-allow-remote is set")
+	if config.TLSCert != "" {
+		if _, err := tlsutil.LoadManual(config.TLSCert, config.TLSKey); err != nil {
+			return nil, fmt.Errorf("configure TLS certificate: %w", err)
 		}
 	}
 	if config.Logger == nil {
@@ -124,6 +150,33 @@ func New(config Config) (*Server, error) {
 		service.admin = handler.Routes()
 	}
 	return service, nil
+}
+
+func validateListeners(config Config) error {
+	for _, listener := range []struct{ name, network, address string }{
+		{"HTTP", "tcp", config.HTTPAddr},
+		{"HTTPS", "tcp", config.HTTPSAddr},
+		{"QUIC", "udp", config.QUICAddr},
+		{"admin", "tcp", config.AdminAddr},
+	} {
+		if listener.address == "" {
+			continue
+		}
+		host, port, err := net.SplitHostPort(listener.address)
+		if err != nil {
+			return fmt.Errorf("invalid %s listen address: %w", listener.name, err)
+		}
+		if !names.ValidListenHost(host) {
+			return fmt.Errorf("invalid %s listen host %q", listener.name, host)
+		}
+		if _, err := net.LookupPort(listener.network, port); err != nil {
+			return fmt.Errorf("invalid %s listen port: %w", listener.name, err)
+		}
+		if listener.name == "admin" && !config.AdminAllowRemote && !strings.EqualFold(host, "localhost") && !net.ParseIP(host).IsLoopback() {
+			return errors.New("admin listener must bind to loopback unless --admin-allow-remote is set")
+		}
+	}
+	return nil
 }
 
 func (s *Server) Close() error { return s.store.Close() }
@@ -177,31 +230,48 @@ func (s *Server) Run(ctx context.Context) error {
 	if s.config.AdminAddr != "" {
 		servers = append(servers, &http.Server{Addr: s.config.AdminAddr, Handler: s.admin, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10})
 	}
+	listeners := make([]net.Listener, 0, len(servers))
+	for _, httpServer := range servers {
+		tcpListener, err := net.Listen("tcp", httpServer.Addr)
+		if err != nil {
+			return fmt.Errorf("listen on %s: %w", httpServer.Addr, err)
+		}
+		defer tcpListener.Close()
+		listeners = append(listeners, tcpListener)
+	}
 
 	errorsChannel := make(chan error, len(servers)+1)
-	go func() { errorsChannel <- s.acceptTunnels(ctx, listener) }()
-	for _, httpServer := range servers {
-		httpServer := httpServer
+	acceptCtx, stopAccepting := context.WithCancel(ctx)
+	defer stopAccepting()
+	go func() { errorsChannel <- s.acceptTunnels(acceptCtx, listener) }()
+	for index, httpServer := range servers {
+		tcpListener := listeners[index]
 		go func() {
 			if httpServer.TLSConfig != nil {
-				errorsChannel <- httpServer.ListenAndServeTLS("", "")
+				errorsChannel <- httpServer.ServeTLS(tcpListener, "", "")
 			} else {
-				errorsChannel <- httpServer.ListenAndServe()
+				errorsChannel <- httpServer.Serve(tcpListener)
 			}
 		}()
 	}
 
 	s.logger.Info("tunnl server started", "http", s.config.HTTPAddr, "https", s.config.HTTPSAddr, "quic", s.config.QUICAddr, "admin", s.config.AdminAddr, "base_domain", s.config.BaseDomain)
 	shutdown := func() {
+		stopAccepting()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		var group sync.WaitGroup
 		for _, httpServer := range servers {
 			group.Add(1)
-			go func(server *http.Server) { defer group.Done(); _ = server.Shutdown(shutdownCtx) }(httpServer)
+			go func(server *http.Server) {
+				defer group.Done()
+				if err := server.Shutdown(shutdownCtx); err != nil {
+					_ = server.Close()
+				}
+			}(httpServer)
 		}
-		_ = listener.Close()
 		group.Wait()
+		_ = listener.Close()
 	}
 	select {
 	case <-ctx.Done():
@@ -230,6 +300,7 @@ func (s *Server) sampleMetrics(ctx context.Context) {
 }
 
 func (s *Server) acceptTunnels(ctx context.Context, listener *quic.Listener) error {
+	pending := make(chan struct{}, 128)
 	for {
 		conn, err := listener.Accept(ctx)
 		if err != nil {
@@ -238,59 +309,66 @@ func (s *Server) acceptTunnels(ctx context.Context, listener *quic.Listener) err
 			}
 			return err
 		}
-		go s.handleTunnel(ctx, conn)
+		select {
+		case pending <- struct{}{}:
+			go s.handleTunnel(ctx, conn, func() { <-pending })
+		default:
+			_ = conn.CloseWithError(5, "relay is busy, retry shortly")
+		}
 	}
 }
 
-func (s *Server) handleTunnel(ctx context.Context, conn *quic.Conn) {
+func (s *Server) handleTunnel(ctx context.Context, conn *quic.Conn, handshakeDone func()) {
+	var release sync.Once
+	defer release.Do(handshakeDone)
 	defer conn.CloseWithError(0, "tunnel session ended")
-	control, err := conn.AcceptStream(ctx)
+	handshake, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	control, err := conn.AcceptStream(handshake)
 	if err != nil {
 		_ = conn.CloseWithError(1, "control stream required")
 		return
 	}
-	decoder := json.NewDecoder(control)
+	decoder := protocol.NewControlReader(control)
 	encoder := json.NewEncoder(control)
-	_ = control.SetReadDeadline(time.Now().Add(10 * time.Second))
+	deadline, _ := handshake.Deadline()
+	_ = control.SetDeadline(deadline)
 	var hello protocol.Hello
 	if err := decoder.Decode(&hello); err != nil {
 		_ = conn.CloseWithError(1, "invalid handshake")
 		return
 	}
-	if hello.Version != protocol.Version {
-		_ = encoder.Encode(protocol.Welcome{Error: "incompatible protocol version"})
-		_ = conn.CloseWithError(1, "incompatible protocol")
-		return
+	reject := func(message string) {
+		_ = encoder.Encode(protocol.Welcome{Error: message})
+		_ = conn.CloseWithError(protocol.RejectedCode, message)
 	}
-	if !s.authenticate(ctx, hello.Token) {
-		_ = encoder.Encode(protocol.Welcome{Error: "authentication failed"})
-		_ = conn.CloseWithError(1, "authentication failed")
+	if hello.Version != protocol.Version {
+		reject("incompatible protocol version")
 		return
 	}
 	if hello.Mode != "http" {
-		_ = encoder.Encode(protocol.Welcome{Error: "unsupported tunnel mode"})
-		_ = conn.CloseWithError(1, "unsupported mode")
+		reject("unsupported tunnel mode")
 		return
 	}
-
-	tokenHash := hashToken(hello.Token)
-	domain := hello.Domain
-	if domain == "" {
-		domain, err = s.store.Allocate(ctx, tokenHash)
-	} else {
-		domain, err = names.Normalize(domain)
-		if err == nil {
-			err = s.store.Reserve(ctx, domain, tokenHash)
+	if hello.Domain != "" {
+		hello.Domain, err = names.Normalize(hello.Domain)
+		if err != nil {
+			reject(err.Error())
+			return
 		}
 	}
+
+	value, err := s.registerTunnel(handshake, conn, hello)
 	if err != nil {
-		_ = encoder.Encode(protocol.Welcome{Error: err.Error()})
-		_ = conn.CloseWithError(1, "domain unavailable")
+		if errors.Is(err, errAuthentication) || errors.Is(err, store.ErrDomainTaken) {
+			reject(err.Error())
+		} else {
+			s.logger.Warn("register tunnel", "error", err)
+			_ = conn.CloseWithError(5, "relay could not register the tunnel")
+		}
 		return
 	}
-
-	value := &session{domain: domain, tokenHash: tokenHash, remote: conn.RemoteAddr().String(), connectedAt: time.Now().UTC(), conn: conn}
-	s.registry.register(value)
+	domain := value.domain
 	s.metrics.totalConnections.Add(1)
 	defer s.registry.unregister(value)
 	publicURL := "https://" + domain + "." + s.config.BaseDomain
@@ -300,6 +378,8 @@ func (s *Server) handleTunnel(ctx context.Context, conn *quic.Conn) {
 	if err := encoder.Encode(protocol.Welcome{OK: true, Domain: domain, URL: publicURL}); err != nil {
 		return
 	}
+	cancel()
+	release.Do(handshakeDone)
 	s.logger.Info("tunnel connected", "domain", domain, "remote", conn.RemoteAddr())
 	defer s.logger.Info("tunnel disconnected", "domain", domain)
 
@@ -316,39 +396,79 @@ func (s *Server) handleTunnel(ctx context.Context, conn *quic.Conn) {
 	}
 }
 
-func (s *Server) authenticate(ctx context.Context, token string) bool {
+func (s *Server) registerTunnel(ctx context.Context, conn *quic.Conn, hello protocol.Hello) (*session, error) {
+	s.tokenMu.Lock()
+	defer s.tokenMu.Unlock()
+	valid, err := s.authenticate(ctx, hello.Token)
+	if err != nil {
+		return nil, err
+	}
+	if !valid {
+		return nil, errAuthentication
+	}
+	tokenHash := hashToken(hello.Token)
+	domain := hello.Domain
+	if domain == "" {
+		domain, err = s.store.Allocate(ctx, tokenHash)
+	} else {
+		err = s.store.Reserve(ctx, domain, tokenHash)
+	}
+	if err != nil {
+		return nil, err
+	}
+	value := &session{domain: domain, tokenHash: tokenHash, remote: conn.RemoteAddr().String(), connectedAt: time.Now().UTC(), conn: conn}
+	s.registry.register(value)
+	return value, nil
+}
+
+func (s *Server) authenticate(ctx context.Context, token string) (bool, error) {
 	valid := 0
 	for _, candidate := range s.config.AuthTokens {
 		if constantTimeEqual(token, candidate) {
 			valid = 1
 		}
 	}
-	if valid == 0 {
-		matched, err := s.store.AuthenticateClientToken(ctx, hashToken(token))
-		if err != nil {
-			s.logger.Error("authenticate managed client token", "error", err)
-		} else if matched {
-			valid = 1
-		}
+	if valid == 1 {
+		return true, nil
 	}
-	return valid == 1
+	return s.store.AuthenticateClientToken(ctx, hashToken(token))
 }
 
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /_tunnl/health", s.health)
+	mux.HandleFunc("GET /_tunnl/ready", s.ready)
 	mux.HandleFunc("/", s.proxy)
 	return mux
 }
 
 func (s *Server) health(writer http.ResponseWriter, request *http.Request) {
-	host := hostWithoutPort(request.Host)
-	if host != "localhost" && host != "127.0.0.1" && host != "::1" && host != "status."+strings.ToLower(s.config.BaseDomain) {
+	if !s.statusHost(request.Host) {
 		s.proxy(writer, request)
 		return
 	}
 	writer.Header().Set("Content-Type", "application/json")
 	fmt.Fprintf(writer, `{"status":"ok","tunnels":%d}`+"\n", s.registry.count())
+}
+
+func (s *Server) ready(writer http.ResponseWriter, request *http.Request) {
+	if !s.statusHost(request.Host) {
+		s.proxy(writer, request)
+		return
+	}
+	ctx, cancel := context.WithTimeout(request.Context(), time.Second)
+	defer cancel()
+	if err := s.store.Ping(ctx); err != nil {
+		http.Error(writer, "database is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	writer.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(writer, "{\"status\":\"ready\"}\n")
+}
+
+func (s *Server) statusHost(host string) bool {
+	host = hostWithoutPort(host)
+	return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "status."+s.config.BaseDomain
 }
 
 func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
@@ -399,24 +519,47 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 
 	requestWrite := make(chan error, 1)
 	go func() { requestWrite <- outgoing.Write(stream) }()
-	response, err := http.ReadResponse(bufio.NewReader(stream), outgoing)
+	headerReader := &io.LimitedReader{R: stream, N: protocol.MaxHTTPHeaderBytes}
+	response, err := http.ReadResponse(bufio.NewReader(headerReader), outgoing)
 	if err != nil {
 		s.metrics.failedRequests.Add(1)
 		finishRequestWrite(request, stream, requestWrite)
 		http.Error(writer, "tunnel response failed", http.StatusBadGateway)
 		return
 	}
+	headerReader.N = math.MaxInt64
 	defer finishRequestWrite(request, stream, requestWrite)
 	defer response.Body.Close()
 	copyHeaders(writer.Header(), response.Header)
 	writer.Header().Set("Via", "tunnl")
 	writer.WriteHeader(response.StatusCode)
-	written, err := io.Copy(writer, response.Body)
+	var destination io.Writer = writer
+	mediaType, _, _ := strings.Cut(response.Header.Get("Content-Type"), ";")
+	if strings.EqualFold(strings.TrimSpace(mediaType), "text/event-stream") {
+		controller := http.NewResponseController(writer)
+		_ = controller.Flush()
+		destination = flushingWriter{Writer: writer, controller: controller}
+	}
+	written, err := io.Copy(destination, response.Body)
 	s.metrics.responseBytes.Add(uint64(written))
 	if err != nil {
+		stream.CancelRead(3)
 		s.metrics.failedRequests.Add(1)
 		s.logger.Debug("public response ended", "domain", domain, "error", err)
 	}
+}
+
+type flushingWriter struct {
+	io.Writer
+	controller *http.ResponseController
+}
+
+func (w flushingWriter) Write(data []byte) (int, error) {
+	n, err := w.Writer.Write(data)
+	if err == nil {
+		err = w.controller.Flush()
+	}
+	return n, err
 }
 
 func finishRequestWrite(request *http.Request, stream *quic.Stream, writeDone <-chan error) {
@@ -433,7 +576,7 @@ func finishRequestWrite(request *http.Request, stream *quic.Stream, writeDone <-
 func hostWithoutPort(value string) string {
 	host := strings.ToLower(value)
 	if parsedHost, _, err := net.SplitHostPort(host); err == nil {
-		return parsedHost
+		host = parsedHost
 	}
 	return strings.TrimSuffix(host, ".")
 }
@@ -452,11 +595,16 @@ func addForwardingHeaders(request *http.Request, trustIncoming bool) {
 		request.Header.Del("X-Real-IP")
 	}
 	request.Header.Set("X-Forwarded-Host", request.Host)
+	scheme := "http"
 	if request.TLS != nil {
-		request.Header.Set("X-Forwarded-Proto", "https")
-	} else {
-		request.Header.Set("X-Forwarded-Proto", "http")
+		scheme = "https"
 	}
+	if trustIncoming {
+		if forwarded := request.Header.Get("X-Forwarded-Proto"); forwarded == "http" || forwarded == "https" {
+			scheme = forwarded
+		}
+	}
+	request.Header.Set("X-Forwarded-Proto", scheme)
 }
 
 func copyHeaders(destination, source http.Header) {

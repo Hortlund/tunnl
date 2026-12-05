@@ -3,8 +3,10 @@ const $ = (selector) => document.querySelector(selector);
 const tunnelRows = $('#tunnel-rows');
 const tokenRows = $('#token-rows');
 let toastTimer;
-let savedDNSProvider = 'manual';
-let savedDNSCredential = false;
+let savedDNS;
+let dnsBusy = false;
+let dnsPlanRevision = '';
+let reservationRequest = 0;
 const svgNS = 'http://www.w3.org/2000/svg';
 
 async function api(path, options = {}) {
@@ -15,7 +17,9 @@ async function api(path, options = {}) {
   if (response.status === 401) { location.href = '/login'; throw new Error('Session expired'); }
   if (!response.ok) {
     const body = await response.json().catch(() => ({ error: response.statusText }));
-    throw new Error(body.error || response.statusText);
+    const error = new Error(body.error || response.statusText);
+    error.status = response.status;
+    throw error;
   }
   if (response.status === 204) return null;
   return response.json();
@@ -94,7 +98,7 @@ function renderCertificate(certificate) {
   const badge = $('#certificate-badge');
   badge.textContent = certificateStateLabel(certificate.state || 'unavailable');
   badge.dataset.state = certificate.state || 'unavailable';
-  const needsAttention = ['error', 'expired', 'revoked', 'unavailable'].includes(certificate.state);
+  const needsAttention = certificate.mode === 'development' || certificate.staging || ['error', 'expired', 'revoked', 'unavailable'].includes(certificate.state);
   $('#server-health').dataset.state = needsAttention ? 'warning' : 'healthy';
   $('#health-label').textContent = needsAttention ? 'Needs attention' : 'Operational';
   $('#certificate-name').textContent = certificate.names?.join(', ') || 'No certificate loaded';
@@ -199,13 +203,80 @@ async function loadTokens() {
 
 async function loadDNS() {
   const config = await api('/api/v1/dns');
-  savedDNSProvider = config.provider;
-  savedDNSCredential = config.credential_available;
+  savedDNS = config;
   $('#dns-provider').value = config.provider;
   $('#dns-zone').value = config.zone || '';
   $('#dns-target').value = config.target || '';
-  $('#dns-credential').textContent = config.provider === 'cloudflare' ? (config.credential_available ? 'API token available' : 'API token missing') : 'No API credential needed';
-  $('#dns-reconcile').disabled = config.provider !== 'cloudflare';
+  updateDNSControls();
+}
+
+function dnsValues() {
+  return { provider: $('#dns-provider').value, zone: $('#dns-zone').value.trim(), target: $('#dns-target').value.trim() };
+}
+
+function updateDNSControls() {
+  const values = dnsValues();
+  const cloudflare = values.provider === 'cloudflare';
+  const saved = savedDNS && values.provider === savedDNS.provider && values.zone === (savedDNS.zone || '') && values.target === (savedDNS.target || '');
+  $('#dns-zone').disabled = !cloudflare || dnsBusy;
+  $('#dns-target').disabled = !cloudflare || dnsBusy;
+  $('#dns-provider').disabled = dnsBusy;
+  $('#dns-preview').disabled = dnsBusy || !cloudflare || !saved || !savedDNS.credential_available;
+  $('#dns-reconcile').disabled = $('#dns-preview').disabled || !dnsPlanRevision;
+  $('#dns-form button[type="submit"]').disabled = dnsBusy;
+  let message = '';
+  if (cloudflare) {
+    if (!saved) message = 'Save settings before previewing or applying records';
+    else if (!savedDNS.credential_available) message = 'Set TUNNL_CLOUDFLARE_API_TOKEN on the server';
+    else message = 'Cloudflare API token available';
+  }
+  $('#dns-credential').textContent = message;
+}
+
+function clearDNSPlan() {
+  dnsPlanRevision = '';
+  $('#dns-plan').replaceChildren();
+  $('#dns-plan').hidden = true;
+}
+
+async function loadReservations() {
+  const request = ++reservationRequest;
+  const prefix = $('#reservation-prefix').value.trim();
+  const rows = $('#reservation-rows');
+  const search = $('#reservation-form button');
+  let reservations;
+  search.disabled = true;
+  rows.setAttribute('aria-busy', 'true');
+  try { reservations = await api(`/api/v1/reservations?prefix=${encodeURIComponent(prefix)}`); }
+  finally {
+    if (request === reservationRequest) {
+      search.disabled = false;
+      rows.removeAttribute('aria-busy');
+    }
+  }
+  if (request !== reservationRequest || $('#reservation-prefix').value.trim() !== prefix) return;
+  rows.replaceChildren();
+  for (const reservation of reservations) {
+    const row = document.createElement('tr');
+    cell(row, reservation.domain);
+    cell(row, reservation.connected ? 'Connected' : 'Offline');
+    cell(row, formatTime(reservation.last_seen_at));
+    const action = cell(row, '');
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'revoke'; button.textContent = 'Release';
+    button.disabled = reservation.connected;
+    button.addEventListener('click', async () => {
+      if (!confirm(`Release “${reservation.domain}” so another client can claim it?`)) return;
+      button.disabled = true;
+      try {
+        await api(`/api/v1/reservations/${encodeURIComponent(reservation.domain)}`, { method: 'DELETE' });
+        await Promise.all([loadReservations(), loadStatus()]);
+        showToast('Reservation released');
+      } catch (error) { showToast(error.message); button.disabled = false; }
+    });
+    action.append(button); rows.append(row);
+  }
+  $('#reservations-empty').hidden = reservations.length > 0;
 }
 
 $('#token-form').addEventListener('submit', async (event) => {
@@ -219,33 +290,72 @@ $('#token-form').addEventListener('submit', async (event) => {
 });
 
 $('#copy-secret').addEventListener('click', async () => {
-  await navigator.clipboard.writeText($('#created-secret').textContent); showToast('Copied to clipboard');
+  try { await navigator.clipboard.writeText($('#created-secret').textContent); showToast('Copied to clipboard'); }
+  catch { showToast('Select the token and copy it manually'); }
+});
+$('#secret-dialog').addEventListener('close', () => { $('#created-secret').textContent = ''; });
+
+$('#reservation-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  try { await loadReservations(); }
+  catch (error) { showToast(error.message); }
 });
 
 $('#dns-form').addEventListener('submit', async (event) => {
   event.preventDefault();
-  const button = event.currentTarget.querySelector('button[type="submit"]'); button.disabled = true;
+  const values = dnsValues();
+  dnsBusy = true; updateDNSControls(); clearDNSPlan();
   try {
-    await api('/api/v1/dns', { method: 'PUT', body: JSON.stringify({ provider: $('#dns-provider').value, zone: $('#dns-zone').value, target: $('#dns-target').value }) });
+    await api('/api/v1/dns', { method: 'PUT', body: JSON.stringify(values) });
     await loadDNS(); showToast('DNS settings saved');
   } catch (error) { showToast(error.message); }
-  finally { button.disabled = false; }
+  finally { dnsBusy = false; updateDNSControls(); }
 });
 
-$('#dns-reconcile').addEventListener('click', async (event) => {
-  event.currentTarget.disabled = true;
-  try { const result = await api('/api/v1/dns/reconcile', { method: 'POST', body: '{}' }); showToast(result.message); }
+$('#dns-preview').addEventListener('click', async () => {
+  dnsBusy = true; updateDNSControls(); clearDNSPlan();
+  try {
+    const plan = await api('/api/v1/dns/plan');
+    if (plan.config_revision !== savedDNS.revision) {
+      await loadDNS();
+      showToast('DNS settings changed. Preview the updated settings.');
+      return;
+    }
+    dnsPlanRevision = plan.revision;
+    for (const change of plan.changes) {
+      const item = document.createElement('li');
+      item.textContent = `${change.action} ${change.type} ${change.name} → ${change.target} (${change.proxied ? 'proxied' : 'DNS only'})`;
+      $('#dns-plan').append(item);
+    }
+    $('#dns-plan').hidden = false;
+  } catch (error) {
+    await loadDNS().catch(() => {});
+    showToast(error.message);
+  }
+  finally { dnsBusy = false; updateDNSControls(); }
+});
+
+$('#dns-reconcile').addEventListener('click', async () => {
+  dnsBusy = true; updateDNSControls();
+  try {
+    const result = await api('/api/v1/dns/reconcile', { method: 'POST', body: JSON.stringify({ revision: dnsPlanRevision }) });
+    clearDNSPlan(); showToast(result.message);
+  } catch (error) {
+    clearDNSPlan();
+    if (error.status === 409) {
+      try { await loadDNS(); }
+      catch { showToast('Reload DNS settings before previewing again.'); return; }
+    }
+    showToast(error.message);
+  }
+  finally { dnsBusy = false; updateDNSControls(); }
+});
+
+$('#dns-form').addEventListener('input', () => { clearDNSPlan(); updateDNSControls(); });
+$('#logout').addEventListener('click', async () => {
+  try { await api('/logout', { method: 'POST', body: '{}' }); location.href = '/login'; }
   catch (error) { showToast(error.message); }
-  finally { await loadDNS(); }
 });
-
-$('#dns-provider').addEventListener('change', () => {
-  const provider = $('#dns-provider').value;
-  const savedCloudflare = provider === 'cloudflare' && savedDNSProvider === 'cloudflare';
-  $('#dns-reconcile').disabled = !savedCloudflare;
-  $('#dns-credential').textContent = provider === 'cloudflare' ? (savedCloudflare ? (savedDNSCredential ? 'API token available' : 'API token missing') : 'Save before reconciling') : 'No API credential needed';
-});
-$('#logout').addEventListener('click', async () => { await api('/logout', { method: 'POST', body: '{}' }); location.href = '/login'; });
 
 async function refreshLive() {
   try { await Promise.all([loadStatus(), loadMetrics()]); }
@@ -257,5 +367,5 @@ async function refreshLive() {
   }
 }
 
-Promise.all([refreshLive(), loadTokens(), loadDNS()]).catch((error) => showToast(error.message));
+Promise.all([refreshLive(), loadTokens(), loadDNS(), loadReservations()]).catch((error) => showToast(error.message));
 setInterval(() => refreshLive().catch(() => {}), 5000);

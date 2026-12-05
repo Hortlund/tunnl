@@ -4,15 +4,16 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
-	"path"
 	"strings"
 	"time"
 
@@ -28,6 +29,7 @@ type Config struct {
 	Target                *url.URL
 	HostHeader            string
 	InsecureSkipVerify    bool
+	RootCAs               *x509.CertPool
 	DisableState          bool
 	ResponseHeaderTimeout time.Duration
 	Logger                *slog.Logger
@@ -39,12 +41,20 @@ type Client struct {
 	transport *http.Transport
 }
 
+var ErrRejected = errors.New("relay rejected tunnel")
+
 func New(config Config) (*Client, error) {
 	if config.Server == "" || config.Token == "" || config.Target == nil {
 		return nil, errors.New("server, token, and target are required")
 	}
-	if config.Target.Scheme != "http" && config.Target.Scheme != "https" {
-		return nil, errors.New("target must use http or https")
+	if (config.Target.Scheme != "http" && config.Target.Scheme != "https") || config.Target.Hostname() == "" {
+		return nil, errors.New("target must be a complete http or https URL")
+	}
+	if config.Target.User != nil || config.Target.Fragment != "" {
+		return nil, errors.New("target URL cannot include credentials or a fragment")
+	}
+	if host, port, err := net.SplitHostPort(config.Server); err != nil || host == "" || port == "" {
+		return nil, errors.New("relay address must include a host and port")
 	}
 	if config.Logger == nil {
 		config.Logger = slog.Default()
@@ -52,17 +62,21 @@ func New(config Config) (*Client, error) {
 	return &Client{
 		config: config,
 		transport: &http.Transport{
-			Proxy:                 nil,
-			DisableCompression:    true,
-			MaxIdleConns:          100,
-			MaxIdleConnsPerHost:   100,
-			IdleConnTimeout:       90 * time.Second,
-			ResponseHeaderTimeout: config.ResponseHeaderTimeout,
+			Proxy:                  nil,
+			DialContext:            (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			TLSHandshakeTimeout:    10 * time.Second,
+			MaxResponseHeaderBytes: 1 << 20,
+			DisableCompression:     true,
+			MaxIdleConns:           100,
+			MaxIdleConnsPerHost:    100,
+			IdleConnTimeout:        90 * time.Second,
+			ResponseHeaderTimeout:  config.ResponseHeaderTimeout,
 		},
 	}, nil
 }
 
 func (c *Client) Run(ctx context.Context) error {
+	defer c.transport.CloseIdleConnections()
 	serverName := c.config.Server
 	if host, _, err := net.SplitHostPort(c.config.Server); err == nil {
 		serverName = host
@@ -71,6 +85,7 @@ func (c *Client) Run(ctx context.Context) error {
 		MinVersion:         tls.VersionTLS13,
 		NextProtos:         []string{protocol.ALPN},
 		ServerName:         serverName,
+		RootCAs:            c.config.RootCAs,
 		InsecureSkipVerify: c.config.InsecureSkipVerify, // Explicit development-only option.
 	}
 	conn, err := quic.DialAddr(ctx, c.config.Server, tlsConfig, &quic.Config{
@@ -83,11 +98,17 @@ func (c *Client) Run(ctx context.Context) error {
 		return fmt.Errorf("connect to relay: %w", err)
 	}
 	defer conn.CloseWithError(0, "client stopped")
+	stopOnCancel := context.AfterFunc(ctx, func() { _ = conn.CloseWithError(0, "client stopped") })
+	defer stopOnCancel()
 
-	control, err := conn.OpenStreamSync(ctx)
+	handshake, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	control, err := conn.OpenStreamSync(handshake)
 	if err != nil {
 		return fmt.Errorf("open control stream: %w", err)
 	}
+	deadline, _ := handshake.Deadline()
+	_ = control.SetDeadline(deadline)
 	stateKey := c.config.Server + "|" + c.config.Target.String()
 	domain := c.config.Domain
 	if domain == "" && !c.config.DisableState {
@@ -102,12 +123,18 @@ func (c *Client) Run(ctx context.Context) error {
 		return fmt.Errorf("send handshake: %w", err)
 	}
 	var welcome protocol.Welcome
-	if err := json.NewDecoder(control).Decode(&welcome); err != nil {
+	if err := protocol.NewControlReader(control).Decode(&welcome); err != nil {
+		var applicationError *quic.ApplicationError
+		if errors.As(err, &applicationError) && applicationError.Remote && applicationError.ErrorCode == protocol.RejectedCode {
+			return fmt.Errorf("%w: %s", ErrRejected, applicationError.ErrorMessage)
+		}
 		return fmt.Errorf("read handshake: %w", err)
 	}
 	if !welcome.OK {
-		return fmt.Errorf("relay rejected tunnel: %s", welcome.Error)
+		return fmt.Errorf("%w: %s", ErrRejected, welcome.Error)
 	}
+	_ = control.SetDeadline(time.Time{})
+	cancel()
 	if !c.config.DisableState {
 		if err := saveDomain(stateKey, welcome.Domain); err != nil {
 			c.config.Logger.Warn("could not persist allocated domain", "error", err)
@@ -118,7 +145,13 @@ func (c *Client) Run(ctx context.Context) error {
 	}
 
 	heartbeatDone := make(chan error, 1)
-	go func() { heartbeatDone <- c.heartbeat(ctx, control) }()
+	go func() {
+		err := c.heartbeat(ctx, control)
+		heartbeatDone <- err
+		if err != nil {
+			_ = conn.CloseWithError(0, "heartbeat failed")
+		}
+	}()
 	for {
 		stream, err := conn.AcceptStream(ctx)
 		if err != nil {
@@ -146,7 +179,10 @@ func (c *Client) heartbeat(ctx context.Context, control *quic.Stream) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-control.Context().Done():
+			return context.Cause(control.Context())
 		case <-ticker.C:
+			_ = control.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := encoder.Encode(protocol.Control{Type: "ping"}); err != nil {
 				return fmt.Errorf("send heartbeat: %w", err)
 			}
@@ -156,18 +192,18 @@ func (c *Client) heartbeat(ctx context.Context, control *quic.Stream) error {
 
 func (c *Client) handleStream(stream *quic.Stream) {
 	defer stream.Close()
-	request, err := http.ReadRequest(bufio.NewReader(stream))
+	headerReader := &io.LimitedReader{R: stream, N: protocol.MaxHTTPHeaderBytes}
+	request, err := http.ReadRequest(bufio.NewReader(headerReader))
 	if err != nil {
 		c.config.Logger.Warn("could not read tunneled request", "error", err)
 		stream.CancelRead(1)
 		return
 	}
+	headerReader.N = math.MaxInt64
 	defer request.Body.Close()
 	request = request.WithContext(stream.Context())
 	request.RequestURI = ""
-	request.URL.Scheme = c.config.Target.Scheme
-	request.URL.Host = c.config.Target.Host
-	request.URL.Path = joinURLPath(c.config.Target.Path, request.URL.Path)
+	applyTarget(request.URL, c.config.Target)
 	if c.config.HostHeader != "" {
 		request.Host = c.config.HostHeader
 	} else {
@@ -187,15 +223,29 @@ func (c *Client) handleStream(stream *quic.Stream) {
 	}
 }
 
+func applyTarget(request, target *url.URL) {
+	request.Scheme = target.Scheme
+	request.Host = target.Host
+	request.RawPath = joinURLPath(target.EscapedPath(), request.EscapedPath())
+	request.Path, _ = url.PathUnescape(request.RawPath)
+	if target.RawQuery != "" && request.RawQuery != "" {
+		request.RawQuery = target.RawQuery + "&" + request.RawQuery
+	} else {
+		request.RawQuery = target.RawQuery + request.RawQuery
+	}
+	request.ForceQuery = request.ForceQuery || target.ForceQuery
+}
+
 func joinURLPath(base, requestPath string) string {
-	if base == "" || base == "/" {
-		return requestPath
+	baseSlash := strings.HasSuffix(base, "/")
+	requestSlash := strings.HasPrefix(requestPath, "/")
+	if baseSlash && requestSlash {
+		return base + requestPath[1:]
 	}
-	joined := path.Join(base, requestPath)
-	if strings.HasSuffix(requestPath, "/") && !strings.HasSuffix(joined, "/") {
-		joined += "/"
+	if !baseSlash && !requestSlash {
+		return base + "/" + requestPath
 	}
-	return joined
+	return base + requestPath
 }
 
 func writeErrorResponse(writer io.Writer, status int, message string) {

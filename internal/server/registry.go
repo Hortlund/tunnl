@@ -66,6 +66,13 @@ func (r *registry) count() int {
 	return len(r.sessions)
 }
 
+func (r *registry) connected(domain string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	value := r.sessions[domain]
+	return value != nil && value.conn.Context().Err() == nil
+}
+
 func (r *registry) snapshot() []sessionInfo {
 	r.mu.RLock()
 	values := make([]sessionInfo, 0, len(r.sessions))

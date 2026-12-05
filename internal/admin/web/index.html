@@ -92,8 +92,20 @@
       </div>
     </section>
 
+    <section class="data-section" aria-labelledby="reservations-title">
+      <div class="section-heading compact">
+        <h2 id="reservations-title">Domain reservations</h2>
+        <form id="reservation-form" class="inline-form"><label class="sr-only" for="reservation-prefix">Domain prefix</label><input id="reservation-prefix" maxlength="63" placeholder="Domain prefix"><button type="submit" class="button-secondary">Find domains</button></form>
+      </div>
+      <p class="section-note">Filter the first 100 results by prefix. Releasing an offline reservation lets another client claim it.</p>
+      <div class="table-wrap">
+        <table><thead><tr><th>Domain</th><th>Status</th><th>Last connected</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody id="reservation-rows"></tbody></table>
+        <p id="reservations-empty" class="empty">No matching reservations.</p>
+      </div>
+    </section>
+
     <section class="data-section dns-layout" aria-labelledby="dns-title">
-      <div><p class="eyebrow">Routing</p><h2 id="dns-title">DNS provider</h2><p class="section-note">Manual wildcard DNS has no runtime dependency. Cloudflare can reconcile the wildcard and relay records on demand.</p></div>
+      <div><p class="eyebrow">Routing</p><h2 id="dns-title">DNS provider</h2><p class="section-note">Point the wildcard at this server and keep the relay DNS-only for QUIC. For Cloudflare, save the zone and server address to preview changes before applying them.</p></div>
       <form id="dns-form" class="settings-form">
         <label for="dns-provider">Provider</label>
         <select id="dns-provider"><option value="manual">Manual wildcard</option><option value="cloudflare">Cloudflare</option></select>
@@ -101,7 +113,8 @@
         <input id="dns-zone" placeholder="tunnl.at">
         <label for="dns-target">Server IPv4 or IPv6</label>
         <input id="dns-target" placeholder="203.0.113.10">
-        <div class="form-actions"><span id="dns-credential" class="muted"></span><button type="submit">Save</button><button id="dns-reconcile" class="button-secondary" type="button">Reconcile records</button></div>
+        <div class="form-actions"><span id="dns-credential" class="muted" aria-live="polite"></span><button type="submit">Save</button><button id="dns-preview" class="button-secondary" type="button" disabled>Preview records</button><button id="dns-reconcile" class="button-secondary" type="button" disabled>Apply records</button></div>
+        <ul id="dns-plan" class="dns-plan" aria-live="polite" hidden></ul>
       </form>
     </section>
   </main>

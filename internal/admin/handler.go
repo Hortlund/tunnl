@@ -27,9 +27,12 @@ type Backend interface {
 	Tokens(context.Context) ([]Token, error)
 	CreateToken(context.Context, string) (CreatedToken, error)
 	RevokeToken(context.Context, string) error
+	Reservations(context.Context, string) ([]Reservation, error)
+	ReleaseReservation(context.Context, string) error
 	DNS(context.Context) (DNSConfig, error)
 	SetDNS(context.Context, DNSConfig) (DNSConfig, error)
-	ReconcileDNS(context.Context) (OperationResult, error)
+	ReconcileDNS(context.Context, string) (OperationResult, error)
+	PlanDNS(context.Context) (DNSPlan, error)
 }
 
 type session struct {
@@ -75,15 +78,21 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("POST /logout", h.requireAuth(h.logout))
 	mux.HandleFunc("GET /assets/app.css", h.asset("web/app.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /assets/app.js", h.asset("web/app.js", "text/javascript; charset=utf-8"))
-	mux.HandleFunc("GET /", h.requireAuth(h.indexPage))
+	mux.HandleFunc("GET /favicon.ico", func(writer http.ResponseWriter, _ *http.Request) {
+		writer.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /{$}", h.requireAuth(h.indexPage))
 	mux.HandleFunc("GET /api/v1/status", h.requireAuth(h.status))
 	mux.HandleFunc("GET /api/v1/metrics", h.requireAuth(h.metrics))
 	mux.HandleFunc("GET /api/v1/tokens", h.requireAuth(h.tokens))
 	mux.HandleFunc("POST /api/v1/tokens", h.requireAuth(h.createToken))
 	mux.HandleFunc("DELETE /api/v1/tokens/{id}", h.requireAuth(h.revokeToken))
+	mux.HandleFunc("GET /api/v1/reservations", h.requireAuth(h.reservations))
+	mux.HandleFunc("DELETE /api/v1/reservations/{domain}", h.requireAuth(h.releaseReservation))
 	mux.HandleFunc("GET /api/v1/dns", h.requireAuth(h.dns))
 	mux.HandleFunc("PUT /api/v1/dns", h.requireAuth(h.setDNS))
 	mux.HandleFunc("POST /api/v1/dns/reconcile", h.requireAuth(h.reconcileDNS))
+	mux.HandleFunc("GET /api/v1/dns/plan", h.requireAuth(h.planDNS))
 	return h.securityHeaders(mux)
 }
 
@@ -165,7 +174,18 @@ func (h *Handler) loginSubmit(writer http.ResponseWriter, request *http.Request)
 		return
 	}
 	h.mu.Lock()
-	h.sessions[id] = session{csrf: csrf, expiresAt: time.Now().Add(12 * time.Hour)}
+	now := time.Now()
+	for key, value := range h.sessions {
+		if !value.expiresAt.After(now) {
+			delete(h.sessions, key)
+		}
+	}
+	if len(h.sessions) >= 256 {
+		h.mu.Unlock()
+		writeError(writer, http.StatusServiceUnavailable, "too many active admin sessions")
+		return
+	}
+	h.sessions[id] = session{csrf: csrf, expiresAt: now.Add(12 * time.Hour)}
 	h.mu.Unlock()
 	secureCookie := request.TLS != nil || strings.EqualFold(request.Header.Get("X-Forwarded-Proto"), "https")
 	http.SetCookie(writer, &http.Cookie{Name: "tunnl_admin_session", Value: id, Path: "/", HttpOnly: true, Secure: secureCookie, SameSite: http.SameSiteStrictMode, MaxAge: 12 * 60 * 60})
@@ -244,6 +264,19 @@ func (h *Handler) dns(writer http.ResponseWriter, request *http.Request) {
 	writeResult(writer, result, err)
 }
 
+func (h *Handler) reservations(writer http.ResponseWriter, request *http.Request) {
+	result, err := h.backend.Reservations(request.Context(), request.URL.Query().Get("prefix"))
+	writeResult(writer, result, err)
+}
+
+func (h *Handler) releaseReservation(writer http.ResponseWriter, request *http.Request) {
+	if err := h.backend.ReleaseReservation(request.Context(), request.PathValue("domain")); err != nil {
+		writeError(writer, http.StatusConflict, err.Error())
+		return
+	}
+	writer.WriteHeader(http.StatusNoContent)
+}
+
 func (h *Handler) setDNS(writer http.ResponseWriter, request *http.Request) {
 	var body DNSConfig
 	if err := decodeJSON(writer, request, &body); err != nil {
@@ -259,7 +292,29 @@ func (h *Handler) setDNS(writer http.ResponseWriter, request *http.Request) {
 }
 
 func (h *Handler) reconcileDNS(writer http.ResponseWriter, request *http.Request) {
-	result, err := h.backend.ReconcileDNS(request.Context())
+	var body DNSReconcileRequest
+	if err := decodeJSON(writer, request, &body); err != nil {
+		writeError(writer, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.Revision == "" {
+		writeError(writer, http.StatusBadRequest, "DNS plan revision is required")
+		return
+	}
+	result, err := h.backend.ReconcileDNS(request.Context(), body.Revision)
+	if errors.Is(err, ErrStaleDNSPlan) {
+		writeError(writer, http.StatusConflict, err.Error())
+		return
+	}
+	if err != nil {
+		writeError(writer, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(writer, http.StatusOK, result)
+}
+
+func (h *Handler) planDNS(writer http.ResponseWriter, request *http.Request) {
+	result, err := h.backend.PlanDNS(request.Context())
 	if err != nil {
 		writeError(writer, http.StatusBadRequest, err.Error())
 		return

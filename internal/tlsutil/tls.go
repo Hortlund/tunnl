@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -61,6 +62,28 @@ type Status struct {
 	LastError          string
 }
 
+// CheckACMEStorage verifies local storage before ACME contacts the provider.
+func CheckACMEStorage(path string) error {
+	if err := prepareACMEStorage(path); err != nil {
+		return err
+	}
+	probe, err := os.CreateTemp(path, ".tunnl-check-*")
+	if err != nil {
+		return fmt.Errorf("write to ACME storage: %w", err)
+	}
+	if err := errors.Join(probe.Close(), os.Remove(probe.Name())); err != nil {
+		return fmt.Errorf("clean up ACME storage check: %w", err)
+	}
+	return nil
+}
+
+func prepareACMEStorage(path string) error {
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		return fmt.Errorf("create ACME storage: %w", err)
+	}
+	return nil
+}
+
 func NewSource(ctx context.Context, options Options) (*Source, error) {
 	if options.ACMEEnabled {
 		if options.CertPath != "" || options.KeyPath != "" {
@@ -78,8 +101,8 @@ func NewSource(ctx context.Context, options Options) (*Source, error) {
 		if options.CloudflareAPIToken == "" {
 			return nil, fmt.Errorf("Cloudflare API token is required for ACME DNS-01")
 		}
-		if err := os.MkdirAll(options.ACMEStorage, 0o700); err != nil {
-			return nil, fmt.Errorf("create ACME storage: %w", err)
+		if err := prepareACMEStorage(options.ACMEStorage); err != nil {
+			return nil, err
 		}
 
 		source := &Source{mode: "acme", baseDomain: options.BaseDomain, staging: options.ACMEStaging}
@@ -228,10 +251,7 @@ func (s *Source) Close() {
 
 func LoadOrGenerate(certPath, keyPath, baseDomain string) (tls.Certificate, bool, error) {
 	if certPath != "" || keyPath != "" {
-		if certPath == "" || keyPath == "" {
-			return tls.Certificate{}, false, fmt.Errorf("both TLS certificate and key are required")
-		}
-		cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+		cert, err := LoadManual(certPath, keyPath)
 		return cert, false, err
 	}
 
@@ -267,6 +287,25 @@ func LoadOrGenerate(certPath, keyPath, baseDomain string) (tls.Certificate, bool
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 	cert, err := tls.X509KeyPair(certPEM, keyPEM)
 	return cert, true, err
+}
+
+func LoadManual(certPath, keyPath string) (tls.Certificate, error) {
+	if certPath == "" || keyPath == "" {
+		return tls.Certificate{}, fmt.Errorf("both TLS certificate and key are required")
+	}
+	certificate, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	leaf, err := x509.ParseCertificate(certificate.Certificate[0])
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	now := time.Now()
+	if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
+		return tls.Certificate{}, fmt.Errorf("TLS certificate is outside its validity period")
+	}
+	return certificate, nil
 }
 
 func ValidateFiles(certPath, keyPath string) error {

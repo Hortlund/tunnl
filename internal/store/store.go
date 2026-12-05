@@ -34,6 +34,11 @@ type DNSConfig struct {
 	UpdatedAt time.Time
 }
 
+type Reservation struct {
+	Domain   string
+	LastSeen time.Time
+}
+
 func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return nil, fmt.Errorf("create database directory: %w", err)
@@ -87,6 +92,8 @@ func Open(path string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
+func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
+
 func (s *Store) Reserve(ctx context.Context, domain, tokenHash string) error {
 	now := time.Now().Unix()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -111,6 +118,35 @@ func (s *Store) Reserve(ctx context.Context, domain, tokenHash string) error {
 		}
 	}
 	return tx.Commit()
+}
+
+func (s *Store) Reservations(ctx context.Context, prefix string) ([]Reservation, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT domain, last_seen_at FROM domain_reservations
+		WHERE domain >= ? AND domain < ? ORDER BY domain LIMIT 100`, prefix, prefix+"{")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var reservations []Reservation
+	for rows.Next() {
+		var value Reservation
+		var lastSeen int64
+		if err := rows.Scan(&value.Domain, &lastSeen); err != nil {
+			return nil, err
+		}
+		value.LastSeen = time.Unix(lastSeen, 0).UTC()
+		reservations = append(reservations, value)
+	}
+	return reservations, rows.Err()
+}
+
+func (s *Store) ReleaseReservation(ctx context.Context, domain string) (bool, error) {
+	result, err := s.db.ExecContext(ctx, "DELETE FROM domain_reservations WHERE domain = ?", domain)
+	if err != nil {
+		return false, err
+	}
+	deleted, err := result.RowsAffected()
+	return deleted == 1, err
 }
 
 var adjectives = []string{"amber", "brisk", "calm", "clever", "cosmic", "gentle", "lucky", "mighty", "polar", "rapid", "silver", "steady"}
