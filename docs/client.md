@@ -1,0 +1,66 @@
+# Use the tunnl client
+
+To share a local HTTP service, you need a running relay, its address, and a client token. See the server setup guide if you need to host a relay. [Deploy and operate tunnl](production.md)
+
+## Install and configure
+
+On macOS or Linux, the installer puts the client in `/usr/local/bin`. Replace `relay.example.com:443` with your relay address. The installer prompts for a client token and saves your relay and local port.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Hortlund/tunnl/main/scripts/install.sh |
+  sh -s -- client --server relay.example.com:443 --port 3001
+```
+
+The installer selects the latest stable release by default. Pass `--version vX.Y.Z-rc.N` to select a published release candidate that includes `tunnl configure`.
+
+On Windows, extract the client ZIP into a directory on your PATH. With a release that supports saved settings, run `tunnl configure --server relay.example.com:443 --port 3001`. [GitHub Releases](https://github.com/Hortlund/tunnl/releases)
+
+For a release without saved settings, download the client for your platform and set `TUNNL_TOKEN` in your shell. Pass your relay address each time you connect, as in `tunnl --server relay.example.com:443 --port 3001`. [GitHub Releases](https://github.com/Hortlund/tunnl/releases)
+
+## Use the client
+
+These examples use the relay and client token saved by `tunnl configure`.
+
+```bash
+# Use the saved target and get a random subdomain.
+tunnl
+
+# Suggest names without connecting or reserving them.
+tunnl names --count 10
+
+# Reserve and use geph.example.com if your relay uses example.com.
+tunnl --domain geph
+
+# Forward to another host or service on the client's network.
+tunnl --to http://192.168.1.50:8080 --domain dashboard
+
+# Override the Host header received by the local service.
+tunnl --domain app --host-header localhost:3001
+```
+
+Run `tunnl configure` again to update your defaults. The client stores settings and the token in `tunnl/config.json` under your OS user configuration directory. Flags override saved settings for a run. If you connect to another relay using `--server` or `TUNNL_SERVER`, supply its token with `--token` or `TUNNL_TOKEN`. To switch your saved relay, run `tunnl configure --server HOST:PORT` and enter the token for that relay.
+
+## Save tunnels for a project
+
+Save one or more tunnels in a named profile. Each entry has its own local port or URL and optional subdomain. Profiles reuse your configured relay and client token.
+
+```bash
+tunnl profile set checkout web --port 3001 --domain checkout-web
+tunnl profile set checkout api --port 8080 --domain checkout-api
+tunnl profile set branch-test web --port 3002 --domain branch-test
+tunnl profile list
+tunnl profile show checkout
+tunnl profile run checkout
+```
+
+To start just the API, run `tunnl profile run checkout api`. Press `Ctrl+C` to stop the tunnels started by that command. Use distinct subdomains for tunnels you run at the same time. Omit `--domain` to get an automatic URL, or use `--to` with a URL in place of `--port`.
+
+Run `tunnl profile set` again with the same profile and tunnel names to replace that entry. Run `tunnl profile remove checkout api` to delete one saved entry, or `tunnl profile remove checkout` to delete the whole saved profile. An admin can release its server reservations once the tunnels are offline. [Admin guide](admin.md#admin-cli)
+
+## Public URLs and indexing
+
+A name selected with `--domain` stays reserved for your token until an admin releases it. Automatic URLs such as `tmp-diabolic-ramen-7ac84e51bc0f36d920a7a61e` belong to a single session. They use a separate namespace and cannot be claimed with `--domain`. Offline names return the same HTTP 404 as unassigned names.
+
+On older relays, the client remembers the assigned name and reuses it on reconnect to avoid accumulating reservations. Use `--no-state` to skip this legacy behavior.
+
+The relay sets `X-Robots-Tag: noindex, nofollow` on public responses. Search engines that honor it need to be able to read the response, so a `robots.txt` rule that blocks crawling can hide the directive. Use application authentication to restrict who can open a tunnel URL.

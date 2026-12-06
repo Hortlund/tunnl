@@ -1,5 +1,7 @@
 # Deploy and operate tunnl
 
+Run the relay on a single server with Docker Compose. GitHub Releases provides client and relay binaries for Linux, macOS, and Windows on AMD64 and ARM64. The server container image is available for Linux AMD64 and ARM64 at `ghcr.io/hortlund/tunnl-server`. [GitHub Releases](https://github.com/Hortlund/tunnl/releases)
+
 Use Docker Engine 28.0 or later and the Docker Compose plugin packaged for your Engine. The commands require Compose 2.17.0 or later for `--wait-timeout`. Engine 28.0 keeps the loopback-published admin port private from other hosts on the local network. [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/#publishing-ports) · [Compose 2.17.0 CLI](https://github.com/docker/compose/blob/v2.17.0/cmd/compose/up.go#L116-L117)
 
 Keep the Compose project and its `tunnl-data` volume together. The volume holds the SQLite database, including reservations and managed tokens, and the ACME account and certificate files.
@@ -97,6 +99,8 @@ curl -fsS https://smoke-test.example.com/
 ```
 
 The user-facing smoke test covers certificate trust, DNS, UDP reachability, and an HTTPS request through the tunnel. Revoke the test token afterward. If the name should be reusable, release its offline reservation in the UI or with `tunnld admin reservations release smoke-test`. To test a random name, omit `--domain`. The temporary URL expires when the client disconnects.
+
+See the client guide for installing the CLI and saving project tunnels, and the admin guide for managing access and reserved names. [Client guide](client.md) · [Admin guide](admin.md)
 
 ### Staging TLS smoke test
 
