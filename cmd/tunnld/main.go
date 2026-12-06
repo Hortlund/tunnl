@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strings"
@@ -67,6 +68,7 @@ func run() error {
 	adminPublic := flags.Bool("admin-public", false, "serve the admin UI/API at admin.<base-domain> over HTTPS")
 	adminToken := flags.String("admin-token", os.Getenv("TUNNL_ADMIN_TOKEN"), "admin UI/API authentication token")
 	adminAllowRemote := flags.Bool("admin-allow-remote", false, "allow the admin listener to bind beyond loopback")
+	adminTrustedProxies := flags.String("admin-trusted-proxies", os.Getenv("TUNNL_ADMIN_TRUSTED_PROXIES"), "comma-separated IP addresses or CIDRs trusted to forward admin client IPs")
 	cloudflareAPIToken := flags.String("cloudflare-api-token", os.Getenv("TUNNL_CLOUDFLARE_API_TOKEN"), "Cloudflare DNS API token")
 	publicPort := flags.Int("public-port", 8443, "HTTPS port included in generated URLs")
 	trustProxyHeaders := flags.Bool("trust-proxy-headers", false, "trust forwarding headers from the ingress proxy")
@@ -84,6 +86,10 @@ func run() error {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
 	if err := setEnvironmentFlags(flags); err != nil {
+		return err
+	}
+	trustedProxies, err := parseAdminTrustedProxies(*adminTrustedProxies)
+	if err != nil {
 		return err
 	}
 	tokens := splitTokens(*authTokens)
@@ -112,6 +118,7 @@ func run() error {
 		AdminPublic:        *adminPublic,
 		AdminToken:         *adminToken,
 		AdminAllowRemote:   *adminAllowRemote,
+		AdminProxyCIDRs:    trustedProxies,
 		CloudflareAPIToken: *cloudflareAPIToken,
 		Logger:             logger,
 	})
@@ -131,6 +138,30 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return service.Run(ctx)
+}
+
+func parseAdminTrustedProxies(value string) ([]netip.Prefix, error) {
+	if strings.TrimSpace(value) == "" {
+		return nil, nil
+	}
+	var prefixes []netip.Prefix
+	for item := range strings.SplitSeq(value, ",") {
+		item = strings.TrimSpace(item)
+		if ip, err := netip.ParseAddr(item); err == nil && ip.Zone() == "" {
+			ip = ip.Unmap()
+			prefixes = append(prefixes, netip.PrefixFrom(ip, ip.BitLen()))
+			continue
+		}
+		prefix, err := netip.ParsePrefix(item)
+		if err != nil {
+			return nil, fmt.Errorf("invalid admin trusted proxy %q: expected an IP address or CIDR", item)
+		}
+		if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
+			prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
+		}
+		prefixes = append(prefixes, prefix.Masked())
+	}
+	return prefixes, nil
 }
 
 func splitTokens(value string) []string {

@@ -141,6 +141,10 @@ Generated client secrets are displayed once and stored only as hashes. Revoking 
 
 The admin listener rejects non-loopback binds by default. For remote operation, put it behind an SSH tunnel or a TLS-authenticated reverse proxy. Do not send the admin token over unencrypted public HTTP. `--admin-allow-remote` is available for explicitly protected networks and container port mappings.
 
+Failed sign-ins and rejected admin API bearer tokens share a limit per source IPv4 address or IPv6 `/64`. The fifth failure triggers a two-second cooldown. Each subsequent failure after a cooldown doubles the wait, up to 60 seconds. Token attempts during cooldown receive HTTP `429` with `Retry-After`. A successful token check or 15 minutes without a new counted failure clears the history. Active browser sessions continue working during cooldown. The server keeps up to 4,096 failure histories in memory, evicts the least recent at capacity, and clears them on restart.
+
+The limit uses the connecting peer address by default. To separate clients behind a reverse proxy, set `TUNNL_ADMIN_TRUSTED_PROXIES` to a comma-separated list of proxy IP addresses or CIDRs. Each listed proxy must overwrite `X-Forwarded-For` with the verified client address or append its actual connecting peer to the end of the chain. For requests from a listed proxy, the server walks the chain from the right and uses the first address outside the list. Direct requests ignore forwarding headers.
+
 Use Docker Engine 28.0 or later for loopback-only admin access through Docker Compose. Enable the listener inside the container as follows. [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/#publishing-ports)
 
 ```bash
@@ -195,6 +199,7 @@ The preview shows the desired wildcard and DNS-only relay records and detects co
 | `TUNNL_ADMIN_PUBLIC` | `false` | Serve the admin UI/API over HTTPS at `admin.<base-domain>` |
 | `TUNNL_ADMIN_TOKEN` | required with admin | Admin UI/API authentication token of at least 32 characters |
 | `TUNNL_ADMIN_ALLOW_REMOTE` | `false` | Permit an explicitly protected non-loopback admin bind |
+| `TUNNL_ADMIN_TRUSTED_PROXIES` | empty | Proxy IP addresses or CIDRs trusted to forward the admin client IP |
 | `TUNNL_ADMIN_URL` | `http://127.0.0.1:9090` | Admin API URL used by `tunnld admin` commands |
 | `TUNNL_CLOUDFLARE_API_TOKEN` | empty | Scoped credential used for automatic ACME and optional DNS reconciliation |
 

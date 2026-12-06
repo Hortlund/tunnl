@@ -51,6 +51,8 @@ Use the staging smoke test below to verify issuance before starting the producti
 
 Generate a dedicated admin token with `docker compose run --rm --no-deps tunnld generate-admin-token` and set `TUNNL_ADMIN_TOKEN` in `.env`. Set `TUNNL_ADMIN_PUBLIC=true` to serve the panel over HTTPS at `admin.<base-domain>` using the wildcard DNS record and certificate.
 
+If the admin hostname is proxied, set `TUNNL_ADMIN_TRUSTED_PROXIES` in `.env` to the comma-separated IP addresses or CIDRs of the proxies that forward admin traffic. List only proxies that overwrite `X-Forwarded-For` with a verified client address or append their actual connecting peer to the end of the chain. For Cloudflare connecting directly to the origin, use its published IPv4 and IPv6 ranges. Leave the setting empty for a DNS-only admin hostname. [Cloudflare IP ranges](https://www.cloudflare.com/ips/) · [Cloudflare forwarding headers](https://developers.cloudflare.com/fundamentals/reference/http-headers/#x-forwarded-for)
+
 For a private admin listener, set `TUNNL_ADMIN_ADDR=:9090` and `TUNNL_ADMIN_ALLOW_REMOTE=true`. Compose publishes the port on host loopback. Use an SSH port forward to reach it from another machine.
 
 ```bash

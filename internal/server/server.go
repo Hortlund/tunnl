@@ -15,6 +15,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -59,6 +60,7 @@ type Config struct {
 	AdminPublic        bool
 	AdminToken         string
 	AdminAllowRemote   bool
+	AdminProxyCIDRs    []netip.Prefix
 	CloudflareAPIToken string
 	Logger             *slog.Logger
 }
@@ -151,7 +153,7 @@ func New(config Config) (*Server, error) {
 	}
 	service := &Server{config: config, store: database, registry: newRegistry(), metrics: newMetrics(), logger: config.Logger}
 	if config.AdminAddr != "" || config.AdminPublic {
-		handler, err := admin.NewHandler(config.AdminToken, service, config.Logger)
+		handler, err := admin.NewHandler(config.AdminToken, service, config.Logger, config.AdminProxyCIDRs...)
 		if err != nil {
 			database.Close()
 			return nil, fmt.Errorf("configure admin listener: %w", err)

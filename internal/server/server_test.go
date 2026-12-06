@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -147,6 +148,49 @@ func TestPublicAdminRequiresHTTPSAndAuthentication(t *testing.T) {
 			}
 		} else if response.read.IsZero() || response.write.Sub(response.read) != adminWriteTimeout-adminReadTimeout {
 			t.Errorf("missing admin deadlines for %s: read=%v write=%v", test.url, response.read, response.write)
+		}
+	}
+}
+
+func TestPublicAdminLimitsProxyClientsIndependently(t *testing.T) {
+	t.Parallel()
+	const token = "admin-token-for-https-access-only"
+	service, err := New(Config{
+		HTTPAddr: "127.0.0.1:0", HTTPSAddr: "127.0.0.1:0", QUICAddr: "127.0.0.1:0",
+		BaseDomain: "tunnl.test", Database: ":memory:", AdminPublic: true, AdminToken: token,
+		AdminProxyCIDRs: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	routes := service.routes()
+	for _, test := range []struct {
+		peer  string
+		chain string
+		want  int
+	}{
+		{"198.51.100.1:8443", "192.0.2.1", http.StatusUnauthorized},
+		{"198.51.100.1:8443", "192.0.2.2, 192.0.2.1", http.StatusUnauthorized},
+		{"198.51.100.1:8443", "192.0.2.1", http.StatusUnauthorized},
+		{"198.51.100.2:8443", "192.0.2.1", http.StatusUnauthorized},
+		{"198.51.100.2:8443", "192.0.2.1", http.StatusTooManyRequests},
+		{"198.51.100.2:8443", "192.0.2.2", http.StatusOK},
+		{"192.0.2.3:8443", "192.0.2.1", http.StatusOK},
+	} {
+		request := httptest.NewRequest(http.MethodGet, "https://admin.tunnl.test/api/v1/status", nil)
+		request.RemoteAddr = test.peer
+		request.Header.Set("X-Forwarded-For", test.chain)
+		if test.want == http.StatusOK {
+			request.Header.Set("Authorization", "Bearer "+token)
+		} else {
+			request.Header.Set("Authorization", "Bearer wrong")
+		}
+		response := &adminDeadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		routes.ServeHTTP(response, request)
+		if response.Code != test.want {
+			t.Fatalf("peer %s with forwarded chain %q returned %d, want %d", test.peer, test.chain, response.Code, test.want)
 		}
 	}
 }

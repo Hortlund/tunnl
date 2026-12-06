@@ -13,6 +13,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,17 +43,24 @@ type session struct {
 	expiresAt time.Time
 }
 
+type loginPageData struct {
+	Error      bool
+	RetryAfter int
+}
+
 type Handler struct {
 	adminToken string
 	backend    Backend
 	logger     *slog.Logger
 	index      *template.Template
 	login      *template.Template
+	authLimit  *authLimiter
+	proxyCIDRs []netip.Prefix
 	mu         sync.Mutex
 	sessions   map[string]session
 }
 
-func NewHandler(adminToken string, backend Backend, logger *slog.Logger) (*Handler, error) {
+func NewHandler(adminToken string, backend Backend, logger *slog.Logger, trustedProxies ...netip.Prefix) (*Handler, error) {
 	if len(adminToken) < 32 {
 		return nil, errors.New("admin token must contain at least 32 characters")
 	}
@@ -68,13 +78,17 @@ func NewHandler(adminToken string, backend Backend, logger *slog.Logger) (*Handl
 	if err != nil {
 		return nil, err
 	}
-	return &Handler{adminToken: adminToken, backend: backend, logger: logger, index: index, login: login, sessions: make(map[string]session)}, nil
+	return &Handler{
+		adminToken: adminToken, backend: backend, logger: logger, index: index, login: login,
+		authLimit: newAuthLimiter(), proxyCIDRs: slices.Clone(trustedProxies), sessions: make(map[string]session),
+	}, nil
 }
 
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /login", h.loginPage)
-	mux.HandleFunc("POST /login", h.loginSubmit)
+	// Prevent another site from triggering a cooldown through the visitor's browser.
+	mux.Handle("POST /login", http.NewCrossOriginProtection().Handler(http.HandlerFunc(h.loginSubmit)))
 	mux.HandleFunc("POST /logout", h.requireAuth(h.logout))
 	mux.HandleFunc("GET /assets/app.css", h.asset("web/app.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /assets/app.js", h.asset("web/app.js", "text/javascript; charset=utf-8"))
@@ -111,7 +125,11 @@ func (h *Handler) securityHeaders(next http.Handler) http.Handler {
 
 func (h *Handler) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(writer http.ResponseWriter, request *http.Request) {
-		kind, csrf, ok := h.authorize(request)
+		csrf, ok, retryAfter := h.authorize(request)
+		if retryAfter > 0 {
+			h.rateLimited(writer, request, retryAfter)
+			return
+		}
 		if !ok {
 			if strings.HasPrefix(request.URL.Path, "/api/") {
 				writeError(writer, http.StatusUnauthorized, "authentication required")
@@ -120,7 +138,7 @@ func (h *Handler) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			http.Redirect(writer, request, "/login", http.StatusSeeOther)
 			return
 		}
-		if kind == "session" && request.Method != http.MethodGet && request.Method != http.MethodHead && !constantTimeEqual(request.Header.Get("X-CSRF-Token"), csrf) {
+		if csrf != "" && request.Method != http.MethodGet && request.Method != http.MethodHead && !constantTimeEqual(request.Header.Get("X-CSRF-Token"), csrf) {
 			writeError(writer, http.StatusForbidden, "invalid CSRF token")
 			return
 		}
@@ -128,40 +146,75 @@ func (h *Handler) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (h *Handler) authorize(request *http.Request) (kind, csrf string, ok bool) {
-	if authorization := request.Header.Get("Authorization"); strings.HasPrefix(authorization, "Bearer ") {
-		if constantTimeEqual(strings.TrimPrefix(authorization, "Bearer "), h.adminToken) {
-			return "bearer", "", true
-		}
-		return "", "", false
+func (h *Handler) authorize(request *http.Request) (csrf string, ok bool, retryAfter time.Duration) {
+	if token, bearer := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer "); bearer {
+		ok, retryAfter = h.authLimit.attempt(authClientIP(request, h.proxyCIDRs), func() bool {
+			return constantTimeEqual(token, h.adminToken)
+		})
+		return "", ok, retryAfter
 	}
+	csrf = h.sessionCSRF(request)
+	return csrf, csrf != "", 0
+}
+
+func (h *Handler) sessionCSRF(request *http.Request) string {
 	cookie, err := request.Cookie(sessionCookie(request).Name)
 	if err != nil {
-		return "", "", false
+		return ""
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	value, exists := h.sessions[cookie.Value]
 	if !exists || time.Now().After(value.expiresAt) {
 		delete(h.sessions, cookie.Value)
-		return "", "", false
+		return ""
 	}
-	return "session", value.csrf, true
+	return value.csrf
 }
 
 func (h *Handler) loginPage(writer http.ResponseWriter, request *http.Request) {
-	if _, _, ok := h.authorize(request); ok {
+	_, ok, retryAfter := h.authorize(request)
+	if retryAfter > 0 {
+		h.rateLimited(writer, request, retryAfter)
+		return
+	}
+	if ok {
 		http.Redirect(writer, request, "/", http.StatusSeeOther)
 		return
 	}
+	h.renderLogin(writer, http.StatusOK, loginPageData{Error: request.URL.Query().Get("error") != ""})
+}
+
+func (h *Handler) renderLogin(writer http.ResponseWriter, status int, data loginPageData) {
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = h.login.Execute(writer, struct{ Error bool }{Error: request.URL.Query().Get("error") != ""})
+	// Preserve Origin on same-origin form posts when browsers omit Sec-Fetch-Site on private HTTP.
+	writer.Header().Set("Referrer-Policy", "same-origin")
+	writer.WriteHeader(status)
+	_ = h.login.Execute(writer, data)
+}
+
+func (h *Handler) rateLimited(writer http.ResponseWriter, request *http.Request, retryAfter time.Duration) {
+	seconds := int((retryAfter + time.Second - 1) / time.Second)
+	writer.Header().Set("Retry-After", strconv.Itoa(seconds))
+	if strings.HasPrefix(request.URL.Path, "/api/") {
+		writeError(writer, http.StatusTooManyRequests, "too many failed authentication attempts")
+		return
+	}
+	h.renderLogin(writer, http.StatusTooManyRequests, loginPageData{RetryAfter: seconds})
 }
 
 func (h *Handler) loginSubmit(writer http.ResponseWriter, request *http.Request) {
 	request.Body = http.MaxBytesReader(writer, request.Body, 8<<10)
-	if err := request.ParseForm(); err != nil || !constantTimeEqual(request.FormValue("token"), h.adminToken) {
-		time.Sleep(250 * time.Millisecond)
+	formErr := request.ParseForm()
+	token := request.Form.Get("token")
+	ok, retryAfter := h.authLimit.attempt(authClientIP(request, h.proxyCIDRs), func() bool {
+		return formErr == nil && constantTimeEqual(token, h.adminToken)
+	})
+	if retryAfter > 0 {
+		h.rateLimited(writer, request, retryAfter)
+		return
+	}
+	if !ok {
 		http.Redirect(writer, request, "/login?error=1", http.StatusSeeOther)
 		return
 	}
@@ -218,7 +271,7 @@ func sessionCookie(request *http.Request) http.Cookie {
 }
 
 func (h *Handler) indexPage(writer http.ResponseWriter, request *http.Request) {
-	_, csrf, _ := h.authorize(request)
+	csrf := h.sessionCSRF(request)
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := h.index.Execute(writer, struct{ CSRF string }{CSRF: csrf}); err != nil {
 		h.logger.Error("render admin page", "error", err)
