@@ -114,8 +114,8 @@ def plan():
     if event == "workflow_dispatch":
         if ref != "refs/heads/main":
             raise ReleaseError("Run the Release workflow from main.")
-    elif event != "push" or ref != f"refs/tags/{target.tag}" or not existing:
-        raise ReleaseError("A tag push must reference an existing version tag.")
+    elif event not in ("push", "release") or ref != f"refs/tags/{target.tag}" or not existing:
+        raise ReleaseError("A tag push or published release must reference an existing version tag.")
 
     event_commit = git_ref(os.environ["GITHUB_SHA"])
     source = existing or event_commit
@@ -135,9 +135,12 @@ def plan():
             raise ReleaseError("The candidate tag does not match its published release metadata.")
     if not source or git_ref(source) != source:
         raise ReleaseError("The selected source commit does not exist.")
-    if (existing and existing != source) or (event == "push" and source != event_commit):
+    if (existing and existing != source) or (event in ("push", "release") and source != event_commit):
         raise ReleaseError("The release tag already points to a different commit.")
     check_release_branch(target, source)
+    if event == "push" and any(entry["tag_name"] == target.tag and not entry["draft"] for entry in releases()):
+        print(f"The GitHub publication event handles the build for {target.tag}.")
+        return
     timestamp = read("git", "show", "-s", "--format=%ct", source)
     date = datetime.fromtimestamp(int(timestamp), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     outputs = {"tag": target.tag, "version": target.version, "source_sha": source, "build_date": date, "promoted_from": candidate_tag}
@@ -258,9 +261,13 @@ def uploaded_asset_names(assets):
     return {asset["name"] for asset in assets if asset.get("state") == "uploaded" and asset.get("size", 0) > 0}
 
 
-def check_release_assets(version, assets):
+def missing_release_assets(version, assets):
     expected = {*archive_names(version), "checksums.txt", "release.json"}
-    if not expected.issubset(uploaded_asset_names(assets)):
+    return expected - uploaded_asset_names(assets)
+
+
+def check_release_assets(version, assets):
+    if missing_release_assets(version, assets):
         raise ReleaseError("The GitHub release is missing one or more expected assets.")
 
 
@@ -274,6 +281,33 @@ def package_files(version, directory):
         raise ReleaseError("Expected all 12 native archives and their checksums.")
     subprocess.run(["sha256sum", "--check", checksum.name], cwd=directory, check=True)
     return [*expected, checksum]
+
+
+def upload_published_assets(target, paths, release_id):
+    endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/releases"
+    status = json.loads(read("gh", "api", f"{endpoint}/{release_id}"))
+    if status["draft"] or status["prerelease"] != bool(target.suffix) or status["tag_name"] != target.tag:
+        raise ReleaseError("The published GitHub release changed during publication.")
+    assets = {asset["name"]: asset for asset in status["assets"]}
+    uploaded = uploaded_asset_names(status["assets"])
+    pending = []
+    for path in paths:
+        if path.name not in uploaded:
+            pending.append(path)
+            continue
+        with path.open("rb") as file:
+            expected = "sha256:" + hashlib.file_digest(file, "sha256").hexdigest()
+        if assets[path.name].get("digest") != expected:
+            raise ReleaseError(f"Published asset {path.name} does not match the verified build.")
+
+    if pending and status.get("immutable"):
+        raise ReleaseError("This GitHub release is immutable. Create a new draft for the next version and publish it through Actions.")
+    for path in pending:
+        placeholder = assets.get(path.name)
+        if placeholder:
+            run("gh", "api", "--method", "DELETE", f"{endpoint}/assets/{placeholder['id']}")
+    if pending:
+        run("gh", "release", "upload", target.tag, *(str(path) for path in pending))
 
 
 def publish():
@@ -293,14 +327,25 @@ def publish():
     version_tag = f"{image}:{target.version}"
     entries = releases()
     existing = next((release for release in entries if release["tag_name"] == target.tag), None)
-    if existing and not existing["draft"]:
+    published = bool(existing and not existing["draft"])
+    if os.environ.get("GITHUB_EVENT_NAME") == "release" and (
+        not published or str(existing["id"]) != os.environ["RELEASE_ID"]
+    ):
+        raise ReleaseError("The GitHub release that triggered this run is no longer published.")
+    if published:
         ensure_remote_tag(target.tag, source)
-        check_release_assets(target.version, existing["assets"])
-        receipt = release_receipt(target.tag)
-        index_digest = receipt_digest(receipt, target.tag, source, image)
         if existing["prerelease"] != bool(target.suffix):
-            raise ReleaseError("The published release type does not match the requested release.")
-        if digest(inspect_manifest(version_tag)) != index_digest:
+            raise ReleaseError("The published release's pre-release setting must match its SemVer tag.")
+
+    previous_digest = None
+    if existing and "release.json" in uploaded_asset_names(existing["assets"]):
+        previous = release_receipt(target.tag)
+        previous_digest = receipt_digest(previous, target.tag, source, image)
+        candidate = candidate or previous.get("promoted_from", "")
+    raw = inspect_manifest(version_tag, allow_missing=True)
+    if published and raw is not None and not missing_release_assets(target.version, existing["assets"]):
+        index_digest = digest(raw)
+        if index_digest != previous_digest:
             raise ReleaseError("The versioned image tag has changed since this release was published.")
         print(f"{target.tag} is already published. Checking release channels.")
     else:
@@ -308,16 +353,13 @@ def publish():
         assets = package_files(target.version, directory)
         archive = Path("release-image/tunnld.oci.tar")
         candidate_digest = verify_image(archive, target.version, source)
-        previous_digest = None
-        if existing and "release.json" in uploaded_asset_names(existing["assets"]):
-            previous = release_receipt(target.tag)
-            previous_digest = receipt_digest(previous, target.tag, source, image)
-            candidate = candidate or previous.get("promoted_from", "")
-        raw = inspect_manifest(version_tag, allow_missing=True)
         index_digest = candidate_digest if raw is None else digest(raw)
         if index_digest not in (candidate_digest, previous_digest):
             raise ReleaseError(f"{version_tag} points to {index_digest}, which does not match a verified release image.")
-        ensure_remote_tag(target.tag, source, create=True)
+        if published and previous_digest and index_digest != previous_digest:
+            raise ReleaseError("The image does not match the published release receipt.")
+        if not published:
+            ensure_remote_tag(target.tag, source, create=True)
         if not existing:
             notes = [
                 "gh", "release", "create", target.tag, "--verify-tag", "--draft",
@@ -326,9 +368,6 @@ def publish():
             if target.suffix:
                 notes.append("--prerelease")
             run(*notes)
-        status = json.loads(read("gh", "release", "view", target.tag, "--json", "isDraft"))
-        if not status["isDraft"]:
-            raise ReleaseError("The GitHub release was published before its artifacts were uploaded.")
         # Record the digest before copying the image, and keep a matching receipt through retries.
         if previous_digest != index_digest:
             receipt_path = directory / "release.json"
@@ -337,7 +376,13 @@ def publish():
                 receipt["promoted_from"] = candidate
             receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
             assets.append(receipt_path)
-        run("gh", "release", "upload", target.tag, *(str(path) for path in assets), "--clobber")
+        if published:
+            upload_published_assets(target, assets, existing["id"])
+        else:
+            status = json.loads(read("gh", "release", "view", target.tag, "--json", "isDraft"))
+            if not status["isDraft"]:
+                raise ReleaseError("The GitHub release was published before its artifacts were uploaded. Rerun publication to complete it.")
+            run("gh", "release", "upload", target.tag, *(str(path) for path in assets), "--clobber")
         raw = inspect_manifest(version_tag, allow_missing=True)
         if raw is None:
             if candidate_digest != index_digest:
@@ -353,9 +398,10 @@ def publish():
             check_image_config(config, platform, target.version, source)
         status = json.loads(read("gh", "release", "view", target.tag, "--json", "assets"))
         check_release_assets(target.version, status["assets"])
-        latest = str("latest" in stable_aliases(target, published_versions(entries))).lower()
-        prerelease = str(bool(target.suffix)).lower()
-        run("gh", "release", "edit", target.tag, "--draft=false", f"--prerelease={prerelease}", f"--latest={latest}")
+        if not published:
+            latest = str("latest" in stable_aliases(target, published_versions(entries))).lower()
+            prerelease = str(bool(target.suffix)).lower()
+            run("gh", "release", "edit", target.tag, "--draft=false", f"--prerelease={prerelease}", f"--latest={latest}")
 
     for channel in stable_aliases(target, published_versions(releases())):
         copy_image(f"docker://{image}@{index_digest}", f"{image}:{channel}")

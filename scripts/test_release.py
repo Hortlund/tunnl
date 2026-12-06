@@ -46,6 +46,48 @@ class VersionTest(unittest.TestCase):
 
 
 class ReleasePlanTest(unittest.TestCase):
+    def test_tag_push_defers_to_the_published_release_event(self):
+        source = "a" * 40
+        tag = "v1.2.3-rc.1"
+        with tempfile.TemporaryDirectory() as work:
+            output = Path(work) / "outputs"
+            env = {
+                "GITHUB_EVENT_NAME": "push", "GITHUB_SHA": source, "GITHUB_REF": f"refs/tags/{tag}",
+                "GITHUB_OUTPUT": str(output), "RELEASE_TAG": tag, "RELEASE_SOURCE": "", "PROMOTE_FROM": "",
+            }
+            entries = [{"tag_name": tag, "draft": False}]
+            with (
+                patch.dict(os.environ, env),
+                patch.object(release, "git_ref", return_value=source),
+                patch.object(release, "check_release_branch"),
+                patch.object(release, "releases", return_value=entries),
+                patch.object(release, "read", return_value="0"),
+            ):
+                release.plan()
+                self.assertFalse(output.exists())
+                entries[0]["draft"] = True
+                release.plan()
+                self.assertIn(f"source_sha={source}\n", output.read_text())
+
+    def test_published_release_builds_the_tagged_commit(self):
+        source = "a" * 40
+        tag = "v1.2.3-rc.1"
+        with tempfile.TemporaryDirectory() as work:
+            output = Path(work) / "outputs"
+            env = {
+                "GITHUB_EVENT_NAME": "release", "GITHUB_SHA": source, "GITHUB_REF": f"refs/tags/{tag}",
+                "GITHUB_OUTPUT": str(output), "RELEASE_TAG": tag, "RELEASE_SOURCE": "", "PROMOTE_FROM": "",
+            }
+            with (
+                patch.dict(os.environ, env),
+                patch.object(release, "git_ref", return_value=source),
+                patch.object(release, "check_release_branch") as branch_check,
+                patch.object(release, "read", return_value="0"),
+            ):
+                release.plan()
+                self.assertIn(f"source_sha={source}\n", output.read_text())
+                branch_check.assert_called_once_with(release.parse_tag(tag), source)
+
     def test_promotion_records_candidate_commit_when_main_has_moved(self):
         current = "a" * 40
         candidate = "b" * 40
@@ -99,7 +141,10 @@ class PublicationTest(unittest.TestCase):
         }).encode()
         index_digest = release.digest(manifest)
         other_digest = "sha256:" + "d" * 64
-        env = {"RELEASE_TAG": tag, "RELEASE_SOURCE": sha, "PROMOTE_FROM": "", "GITHUB_REPOSITORY": "Hortlund/tunnl"}
+        env = {
+            "GITHUB_EVENT_NAME": "workflow_dispatch", "RELEASE_TAG": tag, "RELEASE_SOURCE": sha,
+            "PROMOTE_FROM": "", "GITHUB_REPOSITORY": "Hortlund/tunnl",
+        }
 
         def view(*args):
             if args[0] == "skopeo":
@@ -206,6 +251,83 @@ class PublicationTest(unittest.TestCase):
                     else:
                         copy.assert_not_called()
 
+    def test_github_published_candidate_gets_missing_artifacts(self):
+        sha = "a" * 40
+        tag = "v1.2.3-rc.1"
+        image = "ghcr.io/hortlund/tunnl-server"
+        manifest = json.dumps({"manifests": [
+            {"digest": "sha256:" + char * 64, "platform": {"os": "linux", "architecture": arch}}
+            for arch, char in (("amd64", "b"), ("arm64", "c"))
+        ]}).encode()
+        index_digest = release.digest(manifest)
+        existing = {"id": 1234, "tag_name": tag, "draft": False, "prerelease": True, "assets": []}
+        env = {
+            "GITHUB_EVENT_NAME": "release", "RELEASE_ID": "1234", "RELEASE_TAG": tag,
+            "RELEASE_SOURCE": sha, "PROMOTE_FROM": "", "GITHUB_REPOSITORY": "Hortlund/tunnl",
+        }
+
+        def view(*argv):
+            if argv[0] == "skopeo":
+                return json.dumps({
+                    "os": "linux", "architecture": argv[argv.index("--override-arch") + 1],
+                    "config": {"Labels": {
+                        "org.opencontainers.image.version": tag[1:],
+                        "org.opencontainers.image.revision": sha,
+                    }},
+                })
+            if argv[:2] == ("gh", "api"):
+                self.assertEqual(argv[2], "repos/Hortlund/tunnl/releases/1234")
+                return json.dumps(existing)
+            return json.dumps({"assets": release_assets(tag[1:])})
+
+        with tempfile.TemporaryDirectory() as work, chdir(work):
+            directory = Path("release-binaries")
+            directory.mkdir()
+            archive = directory / "checksums.txt"
+            with (
+                patch.dict(os.environ, env),
+                patch.object(release, "git_ref", return_value=sha),
+                patch.object(release, "check_release_branch"),
+                patch.object(release, "ensure_remote_tag") as tag_check,
+                patch.object(release, "releases", return_value=[existing]),
+                patch.object(release, "package_files", return_value=[archive]),
+                patch.object(release, "verify_image", return_value=index_digest),
+                patch.object(release, "inspect_manifest", side_effect=[None, None, manifest]),
+                patch.object(release, "read", side_effect=view),
+                patch.object(release, "run") as command,
+                patch.object(release, "copy_image") as copy,
+            ):
+                release.publish()
+                tag_check.assert_called_once_with(tag, sha)
+                receipt = directory / "release.json"
+                self.assertEqual(json.loads(receipt.read_text())["image"], f"{image}@{index_digest}")
+                command.assert_called_once_with("gh", "release", "upload", tag, str(archive), str(receipt))
+                copy.assert_called_once_with("oci-archive:release-image/tunnld.oci.tar", f"{image}:{tag[1:]}")
+
+    def test_public_upload_keeps_verified_assets_and_replaces_only_failed_uploads(self):
+        target = release.parse_tag("v1.2.3")
+        env = {"GITHUB_REPOSITORY": "Hortlund/tunnl"}
+        with tempfile.TemporaryDirectory() as work:
+            complete, starter, missing = [Path(work) / name for name in ("done.zip", "checksums.txt", "release.json")]
+            complete.write_bytes(b"verified archive")
+            status = {"tag_name": target.tag, "draft": False, "prerelease": False, "assets": [
+                {**uploaded_asset(complete.name), "id": 41, "digest": release.digest(complete.read_bytes())},
+                {"name": starter.name, "id": 42, "state": "starter", "size": 0},
+            ]}
+            with patch.dict(os.environ, env), patch.object(release, "run") as command:
+                with patch.object(release, "read", return_value=json.dumps(status)):
+                    release.upload_published_assets(target, [complete, starter, missing], 1234)
+                self.assertEqual([call.args for call in command.call_args_list], [
+                    ("gh", "api", "--method", "DELETE", "repos/Hortlund/tunnl/releases/assets/42"),
+                    ("gh", "release", "upload", target.tag, str(starter), str(missing)),
+                ])
+                command.reset_mock()
+                complete.write_bytes(b"different content")
+                with patch.object(release, "read", return_value=json.dumps(status)):
+                    with self.assertRaisesRegex(release.ReleaseError, "does not match the verified build"):
+                        release.upload_published_assets(target, [complete, starter, missing], 1234)
+                command.assert_not_called()
+
     def test_published_release_retry_only_repairs_channels(self):
         sha = "a" * 40
         tag = "v1.2.3"
@@ -214,7 +336,10 @@ class PublicationTest(unittest.TestCase):
         versioned_digest = f"{image}@{release.digest(manifest)}"
         receipt = {"tag": tag, "commit": sha, "image": versioned_digest}
         entries = [{"tag_name": tag, "draft": False, "prerelease": False, "assets": release_assets(tag[1:])}]
-        env = {"RELEASE_TAG": tag, "RELEASE_SOURCE": sha, "PROMOTE_FROM": "", "GITHUB_REPOSITORY": "Hortlund/tunnl"}
+        env = {
+            "GITHUB_EVENT_NAME": "workflow_dispatch", "RELEASE_TAG": tag, "RELEASE_SOURCE": sha,
+            "PROMOTE_FROM": "", "GITHUB_REPOSITORY": "Hortlund/tunnl",
+        }
         with (
             patch.dict(os.environ, env),
             patch.object(release, "git_ref", return_value=sha),
