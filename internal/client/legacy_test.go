@@ -49,6 +49,10 @@ func TestClientRemembersNamesOnlyFromLegacyRelays(t *testing.T) {
 	configWithoutState.DisableState = true
 	configWithOtherToken := config
 	configWithOtherToken.Token = "other-token"
+	configForWeb := config
+	configForWeb.LegacyStateScope = "project/web"
+	configForAPI := config
+	configForAPI.LegacyStateScope = "project/api"
 	for _, step := range []struct {
 		name       string
 		config     Config
@@ -62,6 +66,9 @@ func TestClientRemembersNamesOnlyFromLegacyRelays(t *testing.T) {
 		{"state disabled", configWithoutState, legacyWelcome, ""},
 		{"different token", configWithOtherToken, temporaryWelcome, ""},
 		{"temporary name stays uncached", configWithOtherToken, temporaryWelcome, ""},
+		{"profile tunnel starts with its own name", configForWeb, legacyWelcome, ""},
+		{"another profile tunnel on the same target has separate state", configForAPI, temporaryWelcome, ""},
+		{"profile tunnel reuses its legacy name", configForWeb, legacyWelcome, legacyName},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			hello := openTestTunnel(t, listener, step.config, step.welcome)

@@ -11,6 +11,7 @@ const (
 	Version            = 1
 	ALPN               = "tunnl/1"
 	RejectedCode       = 1
+	ReplacedCode       = 2
 	maxFrameBytes      = 16 << 10
 	MaxHTTPHeaderBytes = (1 << 20) + (4 << 10)
 )

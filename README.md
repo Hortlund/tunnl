@@ -48,6 +48,23 @@ tunnl --domain app --host-header localhost:3001
 
 Run `tunnl configure` again to update your defaults. The client stores settings and the token in `tunnl/config.json` under your OS user configuration directory. Flags override saved settings for a run. If you connect to another relay using `--server` or `TUNNL_SERVER`, supply its token with `--token` or `TUNNL_TOKEN`. To switch your saved relay, run `tunnl configure --server HOST:PORT` and enter the token for that relay.
 
+### Save tunnels for a project
+
+Save one or more tunnels in a named profile. Each entry has its own local port or URL and optional subdomain. Profiles reuse your configured relay and client token.
+
+```bash
+tunnl profile set checkout web --port 3001 --domain checkout-web
+tunnl profile set checkout api --port 8080 --domain checkout-api
+tunnl profile set branch-test web --port 3002 --domain branch-test
+tunnl profile list
+tunnl profile show checkout
+tunnl profile run checkout
+```
+
+To start just the API, run `tunnl profile run checkout api`. Press `Ctrl+C` to stop the tunnels started by that command. Use distinct subdomains for tunnels you run at the same time. Omit `--domain` to get an automatic URL, or use `--to` with a URL in place of `--port`.
+
+Run `profile set` again with the same profile and tunnel names to replace that entry. Run `tunnl profile remove checkout api` to delete one entry, or `tunnl profile remove checkout` to delete the whole profile. Removing a profile only deletes the saved client settings. An admin can release its server reservations once the tunnels are offline.
+
 A name selected with `--domain` stays reserved for your token until an admin releases it. Automatic URLs such as `tmp-diabolic-ramen-7ac84e51bc0f36d920a7a61e` belong to a single session. They use a separate namespace and cannot be claimed with `--domain`. Offline names return the same HTTP 404 as unassigned names.
 
 On older relays, the client remembers the assigned name and reuses it on reconnect to avoid accumulating reservations. Use `--no-state` to skip this legacy behavior.

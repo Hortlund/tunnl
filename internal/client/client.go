@@ -32,6 +32,7 @@ type Config struct {
 	InsecureSkipVerify    bool
 	RootCAs               *x509.CertPool
 	DisableState          bool
+	LegacyStateScope      string
 	ResponseHeaderTimeout time.Duration
 	Logger                *slog.Logger
 	OnReady               func(protocol.Welcome)
@@ -44,6 +45,7 @@ type Client struct {
 }
 
 var ErrRejected = errors.New("relay rejected tunnel")
+var ErrReplaced = errors.New("tunnel replaced by a newer connection")
 
 func ValidateRelayAddress(address string) error {
 	host, port, err := net.SplitHostPort(address)
@@ -133,7 +135,7 @@ func (c *Client) Run(ctx context.Context) error {
 		domain = diskDomain
 		if remembered := c.legacyDomain.Load(); remembered != nil {
 			domain = *remembered
-		} else if domain == "" {
+		} else if domain == "" && c.config.LegacyStateScope == "" {
 			domain = c.loadPreviousDomain()
 			migrating = domain != ""
 		}
@@ -151,8 +153,13 @@ func (c *Client) Run(ctx context.Context) error {
 	var welcome protocol.Welcome
 	if err := protocol.NewControlReader(control).Decode(&welcome); err != nil {
 		var applicationError *quic.ApplicationError
-		if errors.As(err, &applicationError) && applicationError.Remote && applicationError.ErrorCode == protocol.RejectedCode {
-			return c.relayRejection(applicationError.ErrorMessage, migrating)
+		if errors.As(err, &applicationError) && applicationError.Remote {
+			switch applicationError.ErrorCode {
+			case protocol.RejectedCode:
+				return c.relayRejection(applicationError.ErrorMessage, migrating)
+			case protocol.ReplacedCode:
+				return ErrReplaced
+			}
 		}
 		return fmt.Errorf("read handshake: %w", err)
 	}
@@ -185,6 +192,10 @@ func (c *Client) Run(ctx context.Context) error {
 	for {
 		stream, err := conn.AcceptStream(ctx)
 		if err != nil {
+			var applicationError *quic.ApplicationError
+			if errors.As(err, &applicationError) && applicationError.Remote && applicationError.ErrorCode == protocol.ReplacedCode {
+				return ErrReplaced
+			}
 			select {
 			case heartbeatErr := <-heartbeatDone:
 				if heartbeatErr != nil && ctx.Err() == nil {
