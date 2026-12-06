@@ -101,7 +101,7 @@ func writeTestSettings(t *testing.T, config settings) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := saveSettings(path, config); err != nil {
+	if err := writeConfig(path, config); err != nil {
 		t.Fatal(err)
 	}
 }

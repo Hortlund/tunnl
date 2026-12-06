@@ -1,23 +1,15 @@
 package main
 
 import (
-	"context"
-	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
-	"log/slog"
-	"math/rand/v2"
 	"net/url"
 	"os"
-	"os/signal"
 	"strconv"
-	"syscall"
 	"time"
 
-	"github.com/Hortlund/tunnl/internal/client"
 	"github.com/Hortlund/tunnl/internal/names"
-	"github.com/Hortlund/tunnl/internal/protocol"
 	"github.com/Hortlund/tunnl/internal/version"
 )
 
@@ -41,24 +33,22 @@ func run() error {
 			return configure(args[1:])
 		case "names":
 			return suggestNames(args[1:])
+		case "profile":
+			return profileCommand(args[1:])
 		}
 	}
 	flags := flag.NewFlagSet("tunnl", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "Usage: tunnl [http] [flags] | tunnl configure [flags] | tunnl names [--count N]")
+		fmt.Fprintln(flags.Output(), "Usage: tunnl [http] [flags] | tunnl configure [flags] | tunnl names [--count N] | tunnl profile <command>")
 		flags.PrintDefaults()
 	}
 	port := flags.Int("port", 0, "local HTTP port to expose")
 	targetValue := flags.String("to", "", "local HTTP URL to forward to")
 	domain := flags.String("domain", "", "requested tunnl subdomain")
-	server := flags.String("server", envOr("TUNNL_SERVER", defaultRelay), "tunnl relay address")
-	token := flags.String("token", "", "authentication token (or TUNNL_TOKEN)")
 	hostHeader := flags.String("host-header", "", "Host header sent to the local service")
-	insecure := flags.Bool("insecure", false, "allow an untrusted relay certificate (development only)")
-	caFile := flags.String("ca-cert", os.Getenv("TUNNL_CA_CERT"), "PEM file containing trusted relay CA certificates for staging or private PKI")
-	noState := flags.Bool("no-state", false, "skip remembering names assigned by older relays")
-	responseHeaderTimeout := flags.Duration("response-header-timeout", envDuration("TUNNL_RESPONSE_HEADER_TIMEOUT", 0), "maximum wait for local response headers (0 disables)")
+	var relay relayFlags
+	relay.bind(flags)
 	showVersion := flags.Bool("version", false, "print version information")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -72,11 +62,9 @@ func run() error {
 		return err
 	}
 	explicit := explicitFlags(flags)
-	if !explicit["server"] && settings.Server != "" {
-		*server = envOr("TUNNL_SERVER", settings.Server)
-	}
-	if !explicit["token"] {
-		*token = envOr("TUNNL_TOKEN", settings.tokenForRelay(*server))
+	config, err := relay.config(settings, explicit)
+	if err != nil {
+		return err
 	}
 	if !explicit["port"] && !explicit["to"] {
 		*port, *targetValue = settings.Port, settings.Target
@@ -84,75 +72,18 @@ func run() error {
 	if !explicit["domain"] {
 		*domain = settings.Domain
 	}
-	var roots *x509.CertPool
-	if *caFile != "" {
-		if *insecure {
-			return errors.New("--ca-cert and --insecure cannot be used together")
-		}
-		bundle, err := os.ReadFile(*caFile)
-		if err != nil {
-			return fmt.Errorf("read relay CA certificates: %w", err)
-		}
-		roots = x509.NewCertPool()
-		if !roots.AppendCertsFromPEM(bundle) {
-			return errors.New("relay CA file contains no valid PEM certificates")
-		}
-	}
-	if *token == "" {
-		return fmt.Errorf("a client token is required for %s; run tunnl configure, set TUNNL_TOKEN, or use --token", *server)
-	}
-	target, err := targetURL(*port, *targetValue)
+	config.Target, err = targetURL(*port, *targetValue)
 	if err != nil {
 		return err
 	}
-
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	config.Domain, config.HostHeader = *domain, *hostHeader
+	start, err := prepareTunnel(config, "")
+	if err != nil {
+		return err
+	}
+	ctx, stop := contextForTunnel()
 	defer stop()
-	delay := time.Second
-	config := client.Config{
-		Server:                *server,
-		Token:                 *token,
-		Domain:                *domain,
-		Target:                target,
-		HostHeader:            *hostHeader,
-		InsecureSkipVerify:    *insecure,
-		DisableState:          *noState,
-		RootCAs:               roots,
-		ResponseHeaderTimeout: *responseHeaderTimeout,
-		Logger:                logger,
-		OnReady: func(welcome protocol.Welcome) {
-			delay = time.Second
-			fmt.Printf("\n  tunnl connected\n  public: %s\n  target: %s\n\n", welcome.URL, target.Redacted())
-		},
-	}
-
-	tunnel, err := client.New(config)
-	if err != nil {
-		return err
-	}
-	for {
-		err = tunnel.Run(ctx)
-		if ctx.Err() != nil || err == nil {
-			return nil
-		}
-		if errors.Is(err, client.ErrRejected) {
-			return err
-		}
-		jitter := time.Duration(rand.IntN(500)) * time.Millisecond
-		logger.Warn("tunnel disconnected; reconnecting", "error", err, "in", delay+jitter)
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(delay + jitter):
-		}
-		if delay < 30*time.Second {
-			delay *= 2
-			if delay > 30*time.Second {
-				delay = 30 * time.Second
-			}
-		}
-	}
+	return start(ctx)
 }
 
 func targetURL(port int, value string) (*url.URL, error) {

@@ -105,7 +105,7 @@ func configure(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := saveSettings(path, config); err != nil {
+	if err := writeConfig(path, config); err != nil {
 		return fmt.Errorf("save client settings: %w", err)
 	}
 	fmt.Println("Saved tunnl client configuration.")
@@ -170,7 +170,7 @@ func loadSettings() (settings, error) {
 	return config, nil
 }
 
-func saveSettings(path string, config settings) error {
+func writeConfig(path string, config any) error {
 	directory := filepath.Dir(path)
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return err

@@ -19,8 +19,12 @@ func (c *Client) legacyDomainPath() string {
 	if err != nil {
 		return ""
 	}
-	key := sha256.Sum256([]byte(c.config.Server + "\x00" + c.config.Token + "\x00" + c.config.Target.String()))
-	return filepath.Join(root, "tunnl", "legacy-domains", fmt.Sprintf("%x", key))
+	key := c.config.Server + "\x00" + c.config.Token + "\x00" + c.config.Target.String()
+	if c.config.LegacyStateScope != "" {
+		key += "\x00" + c.config.LegacyStateScope
+	}
+	sum := sha256.Sum256([]byte(key))
+	return filepath.Join(root, "tunnl", "legacy-domains", fmt.Sprintf("%x", sum))
 }
 
 func loadLegacyDomain(path string) string {

@@ -6,6 +6,8 @@ import (
 	"time"
 
 	quic "github.com/quic-go/quic-go"
+
+	"github.com/Hortlund/tunnl/internal/protocol"
 )
 
 type session struct {
@@ -38,7 +40,7 @@ func (r *registry) register(value *session) {
 	r.sessions[value.domain] = value
 	r.mu.Unlock()
 	if previous != nil && previous != value {
-		_ = previous.conn.CloseWithError(2, "tunnel replaced by a newer connection")
+		_ = previous.conn.CloseWithError(protocol.ReplacedCode, "tunnel replaced by a newer connection")
 	}
 }
 
