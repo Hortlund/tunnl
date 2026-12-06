@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 const testAdminToken = "this-is-a-long-test-admin-token-1234567890"
@@ -116,6 +117,84 @@ func TestMetricsEndpointUsesBearerAuthentication(t *testing.T) {
 	}
 }
 
+func TestHandlerSharesAuthBackoffAcrossBrowserAndAPI(t *testing.T) {
+	t.Parallel()
+	handler, err := NewHandler(testAdminToken, fakeBackend{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1000, 0)
+	handler.authLimit.now = func() time.Time { return now }
+	routes := handler.Routes()
+
+	login := func(token string) *http.Request {
+		body := url.Values{"token": {token}}.Encode()
+		request := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(body))
+		request.RemoteAddr = "192.0.2.1:1234"
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		return request
+	}
+	api := func(token, peer string) *http.Request {
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/status", nil)
+		request.RemoteAddr = peer
+		if token != "" {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		return request
+	}
+	check := func(request *http.Request, want int, retryAfter string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := httptest.NewRecorder()
+		routes.ServeHTTP(response, request)
+		if response.Code != want || response.Header().Get("Retry-After") != retryAfter {
+			t.Fatalf("%s %s returned %d, Retry-After %q, want %d and %q", request.Method, request.URL,
+				response.Code, response.Header().Get("Retry-After"), want, retryAfter)
+		}
+		return response
+	}
+
+	const peer = "[::ffff:192.0.2.1]:4321"
+	const otherPeer = "192.0.2.2:4321"
+	cookies := check(login(testAdminToken), http.StatusSeeOther, "").Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("login returned %d cookies, want 1", len(cookies))
+	}
+	request := login("wrong")
+	request.Header.Set("Sec-Fetch-Site", "cross-site")
+	check(request, http.StatusForbidden, "")
+
+	for range authFailureLimit {
+		check(api("", peer), http.StatusUnauthorized, "")
+	}
+	for range 2 {
+		check(login("wrong"), http.StatusSeeOther, "")
+		check(api("wrong", peer), http.StatusUnauthorized, "")
+	}
+	limited := check(login("wrong"), http.StatusTooManyRequests, "2")
+	if !strings.Contains(limited.Body.String(), "Try again in 2 seconds.") {
+		t.Fatalf("login page missing the backoff message: %s", limited.Body)
+	}
+
+	request = api(testAdminToken, peer)
+	request.Header.Set("X-Forwarded-For", "192.0.2.2")
+	limited = check(request, http.StatusTooManyRequests, "2")
+	if !strings.HasPrefix(limited.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("rate-limited API returned %q", limited.Header().Get("Content-Type"))
+	}
+	check(api(testAdminToken, otherPeer), http.StatusOK, "")
+	request = api("", peer)
+	request.AddCookie(cookies[0])
+	check(request, http.StatusOK, "")
+
+	now = now.Add(1500 * time.Millisecond)
+	check(api("wrong", peer), http.StatusTooManyRequests, "1")
+	now = now.Add(500 * time.Millisecond)
+	check(api("wrong", peer), http.StatusTooManyRequests, "4")
+	now = now.Add(4 * time.Second)
+	check(api(testAdminToken, peer), http.StatusOK, "")
+	check(login("wrong"), http.StatusSeeOther, "")
+}
+
 func TestHandlerBrowserSessionRequiresCSRF(t *testing.T) {
 	t.Parallel()
 	handler, err := NewHandler(testAdminToken, fakeBackend{}, nil)
@@ -155,5 +234,38 @@ func TestHandlerBrowserSessionRequiresCSRF(t *testing.T) {
 	handler.Routes().ServeHTTP(response, request)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("mutation with CSRF = %d: %s", response.Code, response.Body.String())
+	}
+}
+
+func TestHandlerAllowsSameOriginLoginOnPrivateHTTP(t *testing.T) {
+	t.Parallel()
+	handler, err := NewHandler(testAdminToken, fakeBackend{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := handler.Routes()
+	const origin = "http://192.0.2.10:9090"
+	response := httptest.NewRecorder()
+	routes.ServeHTTP(response, httptest.NewRequest(http.MethodGet, origin+"/login", nil))
+	if got := response.Header().Get("Referrer-Policy"); got != "same-origin" {
+		t.Fatalf("login page referrer policy = %q, want same-origin", got)
+	}
+
+	body := url.Values{"token": {testAdminToken}}.Encode()
+	for _, test := range []struct {
+		origin string
+		want   int
+	}{
+		{origin, http.StatusSeeOther},
+		{"http://192.0.2.11:9090", http.StatusForbidden},
+	} {
+		request := httptest.NewRequest(http.MethodPost, origin+"/login", strings.NewReader(body))
+		request.Header.Set("Origin", test.origin)
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		response := httptest.NewRecorder()
+		routes.ServeHTTP(response, request)
+		if response.Code != test.want {
+			t.Errorf("login with Origin %q returned %d, want %d", test.origin, response.Code, test.want)
+		}
 	}
 }

@@ -24,7 +24,8 @@
     <section class="login-panel" aria-labelledby="login-title">
       <h1 id="login-title">Sign in</h1>
       <p class="muted">Enter the admin token configured on this relay.</p>
-      {{if .Error}}<p class="notice notice-error" role="alert">That token was not accepted.</p>{{end}}
+      {{if .RetryAfter}}<p class="notice notice-error" role="alert">Too many failed sign-in attempts. Try again in {{.RetryAfter}} second{{if ne .RetryAfter 1}}s{{end}}.</p>
+      {{else if .Error}}<p class="notice notice-error" role="alert">That token was not accepted.</p>{{end}}
       <form method="post" action="/login">
         <label for="token">Admin token</label>
         <input id="token" name="token" type="password" required autocomplete="current-password" autofocus>
