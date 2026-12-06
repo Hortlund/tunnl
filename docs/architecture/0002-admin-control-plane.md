@@ -5,11 +5,11 @@
 
 ## Context
 
-Operators need lightweight visibility and routine controls without adding a separate deployment, frontend runtime, or database. Every operation must remain scriptable. The public tunnel ingress is intentionally exposed to untrusted traffic, so administrative routes must not share that listener.
+Operators need lightweight visibility and routine controls without adding a separate deployment, frontend runtime, or database. Every operation must remain scriptable. Administrative routes need a dedicated host or listener because public tunnel traffic is untrusted.
 
 ## Decision
 
-`tunnld` can start an independent admin listener when `--admin-addr` is set. It is disabled by default and restricted to loopback unless the operator explicitly allows a remote bind. The listener serves a small Go-embedded HTML, CSS, and JavaScript interface plus a versioned JSON API. Browser access uses an in-memory, HTTP-only, SameSite session and CSRF token after admin-token login. CLI access uses the same admin token as a bearer credential.
+`tunnld` can start an independent admin listener when `--admin-addr` is set. It is disabled by default and restricted to loopback unless the operator explicitly allows a remote bind. Operators can also opt in to an HTTPS-only admin host at `admin.<base-domain>` through `--admin-public`. Both entry points serve the embedded interface and versioned JSON API. Browser access uses an in-memory, HTTP-only, SameSite session and CSRF token after admin-token login. HTTPS uses a host-bound session cookie. CLI access uses the same admin token as a bearer credential.
 
 The `tunnld admin` CLI calls the same API used by the panel. Business operations live behind a shared Go backend rather than in UI handlers.
 
@@ -26,5 +26,5 @@ DNS remains provider-agnostic. Manual wildcard DNS is the default. The optional 
 - Process-local counters reset when `tunnld` restarts.
 - Time-series telemetry uses fixed memory and has no external metrics service or frontend chart dependency.
 - Browser sessions reset on restart and expire after 12 hours.
-- Remote administration requires an operator-provided secure transport such as an SSH tunnel or TLS reverse proxy.
+- Remote administration uses the opt-in HTTPS hostname or a protected connection to the independent listener, such as an SSH tunnel.
 - Cloudflare reconciliation is explicit rather than part of tunnel connection handling, so provider outages cannot disconnect or block tunnels.

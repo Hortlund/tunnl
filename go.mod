@@ -6,6 +6,7 @@ require (
 	github.com/caddyserver/certmagic v0.25.6
 	github.com/libdns/cloudflare v0.2.2
 	github.com/quic-go/quic-go v0.66.0
+	golang.org/x/term v0.48.0
 	modernc.org/sqlite v1.64.0
 )
 

@@ -9,7 +9,7 @@ export TUNNL_IMAGE="$image" TUNNL_BASE_DOMAIN=tunnl.test TUNNL_BIND_IP=127.0.0.1
 export TUNNL_HTTP_PORT=0 TUNNL_PUBLIC_PORT=0 TUNNL_ADMIN_PORT=0
 export TUNNL_ACME=false TUNNL_ACME_STAGING=false TUNNL_REQUIRE_TLS=false
 export TUNNL_TLS_CERT= TUNNL_TLS_KEY= TUNNL_CLOUDFLARE_API_TOKEN= TUNNL_AUTH_TOKENS=
-export TUNNL_ADMIN_ADDR=:9090 TUNNL_ADMIN_ALLOW_REMOTE=true
+export TUNNL_ADMIN_ADDR=:9090 TUNNL_ADMIN_ALLOW_REMOTE=true TUNNL_ADMIN_PUBLIC=true
 TUNNL_ADMIN_TOKEN=$(docker run --rm "$image" generate-admin-token)
 export TUNNL_ADMIN_TOKEN
 fixture=$(mktemp -d)
@@ -37,6 +37,11 @@ printf '%s\n' "$tls_error" | grep -F 'configure automatic ACME or supply a TLS c
 compose run --rm --no-deps tunnld --check-config
 compose up -d --wait --wait-timeout 60
 compose exec -T tunnld /usr/local/bin/tunnld healthcheck
+https_address=$(compose port tunnld 8443)
+https_port=${https_address##*:}
+curl --silent --show-error --fail --insecure --noproxy '*' \
+    --resolve "admin.tunnl.test:$https_port:127.0.0.1" \
+    "https://admin.tunnl.test:$https_port/login" >/dev/null
 compose exec -T tunnld /usr/local/bin/tunnld admin tokens create --label smoke-persisted >/dev/null
 compose up -d --force-recreate --wait --wait-timeout 60
 compose exec -T tunnld /usr/local/bin/tunnld admin tokens list | grep -F smoke-persisted

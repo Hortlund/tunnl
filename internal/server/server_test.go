@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Hortlund/tunnl/internal/admin"
 )
@@ -93,7 +94,7 @@ func TestPublicRoutesDisableIndexing(t *testing.T) {
 		status int
 	}{
 		{"http://status.tunnl.test/_tunnl/health", http.StatusOK},
-		{"http://offline.tunnl.test/", http.StatusBadGateway},
+		{"http://offline.tunnl.test/", http.StatusNotFound},
 	} {
 		request := httptest.NewRequest(http.MethodGet, test.url, nil)
 		response := httptest.NewRecorder()
@@ -105,6 +106,64 @@ func TestPublicRoutesDisableIndexing(t *testing.T) {
 			t.Errorf("%s returned X-Robots-Tag %q, want noindex, nofollow", test.url, got)
 		}
 	}
+}
+
+func TestPublicAdminRequiresHTTPSAndAuthentication(t *testing.T) {
+	t.Parallel()
+	const token = "admin-token-for-https-access-only"
+	service, err := New(Config{
+		HTTPAddr: "127.0.0.1:0", HTTPSAddr: "127.0.0.1:0", QUICAddr: "127.0.0.1:0",
+		BaseDomain: "tunnl.test", Database: ":memory:", AdminPublic: true, AdminToken: token,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	routes := service.routes()
+	for _, test := range []struct {
+		url           string
+		authenticated bool
+		want          int
+	}{
+		{"https://admin.tunnl.test:8443/login", false, http.StatusOK},
+		{"https://admin.tunnl.test/api/v1/status", false, http.StatusUnauthorized},
+		{"https://admin.tunnl.test/api/v1/status", true, http.StatusOK},
+		{"http://admin.tunnl.test/api/v1/status", true, http.StatusNotFound},
+		{"https://user.tunnl.test/api/v1/status", true, http.StatusNotFound},
+	} {
+		request := httptest.NewRequest(http.MethodGet, test.url, nil)
+		if test.authenticated {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		response := &adminDeadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		routes.ServeHTTP(response, request)
+		if response.Code != test.want {
+			t.Errorf("%s returned %d, want %d", test.url, response.Code, test.want)
+		}
+		if test.want == http.StatusNotFound {
+			if !response.read.IsZero() || !response.write.IsZero() {
+				t.Errorf("admin deadlines were applied to %s", test.url)
+			}
+		} else if response.read.IsZero() || response.write.Sub(response.read) != adminWriteTimeout-adminReadTimeout {
+			t.Errorf("missing admin deadlines for %s: read=%v write=%v", test.url, response.read, response.write)
+		}
+	}
+}
+
+type adminDeadlineRecorder struct {
+	*httptest.ResponseRecorder
+	read, write time.Time
+}
+
+func (r *adminDeadlineRecorder) SetReadDeadline(deadline time.Time) error {
+	r.read = deadline
+	return nil
+}
+
+func (r *adminDeadlineRecorder) SetWriteDeadline(deadline time.Time) error {
+	r.write = deadline
+	return nil
 }
 
 func TestAdminListenerDefaultsToLoopback(t *testing.T) {

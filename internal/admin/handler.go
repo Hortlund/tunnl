@@ -135,7 +135,7 @@ func (h *Handler) authorize(request *http.Request) (kind, csrf string, ok bool) 
 		}
 		return "", "", false
 	}
-	cookie, err := request.Cookie("tunnl_admin_session")
+	cookie, err := request.Cookie(sessionCookie(request).Name)
 	if err != nil {
 		return "", "", false
 	}
@@ -189,19 +189,32 @@ func (h *Handler) loginSubmit(writer http.ResponseWriter, request *http.Request)
 	}
 	h.sessions[id] = session{csrf: csrf, expiresAt: now.Add(12 * time.Hour)}
 	h.mu.Unlock()
-	secureCookie := request.TLS != nil || strings.EqualFold(request.Header.Get("X-Forwarded-Proto"), "https")
-	http.SetCookie(writer, &http.Cookie{Name: "tunnl_admin_session", Value: id, Path: "/", HttpOnly: true, Secure: secureCookie, SameSite: http.SameSiteStrictMode, MaxAge: 12 * 60 * 60})
+	cookie := sessionCookie(request)
+	cookie.Value = id
+	cookie.MaxAge = 12 * 60 * 60
+	http.SetCookie(writer, &cookie)
 	http.Redirect(writer, request, "/", http.StatusSeeOther)
 }
 
 func (h *Handler) logout(writer http.ResponseWriter, request *http.Request) {
-	if cookie, err := request.Cookie("tunnl_admin_session"); err == nil {
+	cookie := sessionCookie(request)
+	if active, err := request.Cookie(cookie.Name); err == nil {
 		h.mu.Lock()
-		delete(h.sessions, cookie.Value)
+		delete(h.sessions, active.Value)
 		h.mu.Unlock()
 	}
-	http.SetCookie(writer, &http.Cookie{Name: "tunnl_admin_session", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	cookie.MaxAge = -1
+	http.SetCookie(writer, &cookie)
 	writer.WriteHeader(http.StatusNoContent)
+}
+
+func sessionCookie(request *http.Request) http.Cookie {
+	secure := request.TLS != nil || strings.EqualFold(request.Header.Get("X-Forwarded-Proto"), "https")
+	name := "tunnl_admin_session"
+	if secure {
+		name = "__Host-" + name
+	}
+	return http.Cookie{Name: name, Path: "/", Secure: secure, HttpOnly: true, SameSite: http.SameSiteStrictMode}
 }
 
 func (h *Handler) indexPage(writer http.ResponseWriter, request *http.Request) {

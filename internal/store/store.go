@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -149,29 +148,10 @@ func (s *Store) ReleaseReservation(ctx context.Context, domain string) (bool, er
 	return deleted == 1, err
 }
 
-var adjectives = []string{"amber", "brisk", "calm", "clever", "cosmic", "gentle", "lucky", "mighty", "polar", "rapid", "silver", "steady"}
-var animals = []string{"badger", "falcon", "fox", "koala", "lynx", "otter", "panda", "raven", "tiger", "whale", "wolf", "yak"}
-
-func (s *Store) Allocate(ctx context.Context, tokenHash string) (string, error) {
-	for range 32 {
-		var b [4]byte
-		if _, err := rand.Read(b[:]); err != nil {
-			return "", err
-		}
-		domain := fmt.Sprintf("%s-%s-%04x", adjectives[int(b[0])%len(adjectives)], animals[int(b[1])%len(animals)], uint16(b[2])<<8|uint16(b[3]))
-		if err := s.Reserve(ctx, domain, tokenHash); err == nil {
-			return domain, nil
-		} else if !errors.Is(err, ErrDomainTaken) {
-			return "", err
-		}
-	}
-	return "", errors.New("could not allocate an available domain")
-}
-
-func (s *Store) Owner(ctx context.Context, domain string) (string, error) {
-	var owner string
-	err := s.db.QueryRowContext(ctx, "SELECT token_hash FROM domain_reservations WHERE domain = ?", domain).Scan(&owner)
-	return owner, err
+func (s *Store) HasReservation(ctx context.Context, domain string) (bool, error) {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM domain_reservations WHERE domain = ?)", domain).Scan(&exists)
+	return exists, err
 }
 
 func (s *Store) CountReservations(ctx context.Context) (int, error) {

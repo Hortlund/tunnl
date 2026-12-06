@@ -123,7 +123,7 @@ func TestHandlerBrowserSessionRequiresCSRF(t *testing.T) {
 		t.Fatal(err)
 	}
 	values := url.Values{"token": {testAdminToken}}
-	request := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(values.Encode()))
+	request := httptest.NewRequest(http.MethodPost, "https://admin.example.test/login", strings.NewReader(values.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	response := httptest.NewRecorder()
 	handler.Routes().ServeHTTP(response, request)
@@ -131,8 +131,11 @@ func TestHandlerBrowserSessionRequiresCSRF(t *testing.T) {
 		t.Fatalf("login response = %d, cookies=%v", response.Code, response.Result().Cookies())
 	}
 	cookie := response.Result().Cookies()[0]
+	if cookie.Name != "__Host-tunnl_admin_session" || !cookie.Secure || !cookie.HttpOnly || cookie.Domain != "" || cookie.Path != "/" {
+		t.Fatalf("insecure admin session cookie: %#v", cookie)
+	}
 
-	request = httptest.NewRequest(http.MethodPost, "/api/v1/tokens", strings.NewReader(`{"label":"Andy"}`))
+	request = httptest.NewRequest(http.MethodPost, "https://admin.example.test/api/v1/tokens", strings.NewReader(`{"label":"Andy"}`))
 	request.Header.Set("Content-Type", "application/json")
 	request.AddCookie(cookie)
 	response = httptest.NewRecorder()
@@ -144,7 +147,7 @@ func TestHandlerBrowserSessionRequiresCSRF(t *testing.T) {
 	handler.mu.Lock()
 	csrf := handler.sessions[cookie.Value].csrf
 	handler.mu.Unlock()
-	request = httptest.NewRequest(http.MethodPost, "/api/v1/tokens", strings.NewReader(`{"label":"Andy"}`))
+	request = httptest.NewRequest(http.MethodPost, "https://admin.example.test/api/v1/tokens", strings.NewReader(`{"label":"Andy"}`))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-CSRF-Token", csrf)
 	request.AddCookie(cookie)

@@ -55,6 +55,7 @@ func TestWriteHelloPreservesLegacyFrameBudget(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			hello.Token = test.token
 			hello.ResponseSource = true
+			hello.EphemeralNames = true
 			var stream bytes.Buffer
 			if err := WriteHello(&stream, hello); err != nil {
 				t.Fatal(err)
@@ -66,8 +67,11 @@ func TestWriteHelloPreservesLegacyFrameBudget(t *testing.T) {
 			if err := NewControlReader(&stream).Decode(&decoded); err != nil {
 				t.Fatal(err)
 			}
-			if decoded.Token != test.token || decoded.ResponseSource != test.want {
-				t.Fatalf("confirmed source = %v, want %v; token preserved = %v", decoded.ResponseSource, test.want, decoded.Token == test.token)
+			if decoded.Token != test.token || decoded.ResponseSource != test.want || decoded.EphemeralNames != test.want {
+				t.Fatalf("capabilities = %v, %v, want both %v; token preserved = %v", decoded.ResponseSource, decoded.EphemeralNames, test.want, decoded.Token == test.token)
+			}
+			if (decoded.Domain != "") != test.want {
+				t.Fatalf("legacy fallback name %q retained = %t, want %t", decoded.Domain, decoded.Domain != "", test.want)
 			}
 		})
 	}

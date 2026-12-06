@@ -64,6 +64,7 @@ func run() error {
 	acmeStorage := flags.String("acme-storage", envOr("TUNNL_ACME_STORAGE", ".data/acme"), "persistent directory for ACME account and certificate state")
 	acmeStaging := flags.Bool("acme-staging", false, "use the untrusted Let's Encrypt staging environment")
 	adminAddr := flags.String("admin-addr", os.Getenv("TUNNL_ADMIN_ADDR"), "optional admin UI/API listen address")
+	adminPublic := flags.Bool("admin-public", false, "serve the admin UI/API at admin.<base-domain> over HTTPS")
 	adminToken := flags.String("admin-token", os.Getenv("TUNNL_ADMIN_TOKEN"), "admin UI/API authentication token")
 	adminAllowRemote := flags.Bool("admin-allow-remote", false, "allow the admin listener to bind beyond loopback")
 	cloudflareAPIToken := flags.String("cloudflare-api-token", os.Getenv("TUNNL_CLOUDFLARE_API_TOKEN"), "Cloudflare DNS API token")
@@ -108,6 +109,7 @@ func run() error {
 		ACMEStorage:        *acmeStorage,
 		ACMEStaging:        *acmeStaging,
 		AdminAddr:          *adminAddr,
+		AdminPublic:        *adminPublic,
 		AdminToken:         *adminToken,
 		AdminAllowRemote:   *adminAllowRemote,
 		CloudflareAPIToken: *cloudflareAPIToken,
@@ -165,7 +167,7 @@ func envOr(key, fallback string) string {
 func setEnvironmentFlags(flags *flag.FlagSet) error {
 	explicit := make(map[string]bool)
 	flags.Visit(func(option *flag.Flag) { explicit[option.Name] = true })
-	for _, name := range []string{"require-tls", "acme", "acme-staging", "admin-allow-remote", "public-port", "trust-proxy-headers", "heartbeat-timeout"} {
+	for _, name := range []string{"require-tls", "acme", "acme-staging", "admin-public", "admin-allow-remote", "public-port", "trust-proxy-headers", "heartbeat-timeout"} {
 		key := "TUNNL_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
 		if value := os.Getenv(key); value != "" && !explicit[name] {
 			if err := flags.Set(name, value); err != nil {
