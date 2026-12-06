@@ -20,7 +20,7 @@ Request upload and response download use the two directions of a QUIC stream con
 
 The server routes requests by the first label of the HTTP Host header. A wildcard DNS record directs every name under the configured base domain to the server. Starting and stopping tunnels changes only the in-memory connection registry; it does not mutate DNS.
 
-SQLite stores durable name-to-token reservations. It does not participate in request forwarding. The active connection registry remains in memory. SQLite WAL mode, full synchronous durability, a busy timeout, and a single database writer connection give predictable behavior for the single-node server.
+SQLite stores durable name-to-token reservations for explicitly selected names. Generated names use a separate namespace with a random 96-bit suffix and exist for the life of a connection in the in-memory registry. Requests for names without an active connection return HTTP 404, whether the name is reserved or unassigned. SQLite WAL mode, full synchronous durability, a busy timeout, and a single database writer connection give predictable behavior for the single-node server.
 
 Authentication initially uses operator-issued high-entropy bearer tokens. Only token hashes are persisted. Each person receives a separate token, making domain ownership distinct even though the allowlist is supplied through server configuration.
 

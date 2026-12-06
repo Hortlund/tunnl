@@ -4,6 +4,19 @@ Use Docker Engine 28.0 or later and the Docker Compose plugin packaged for your 
 
 Keep the Compose project and its `tunnl-data` volume together. The volume holds the SQLite database, including reservations and managed tokens, and the ACME account and certificate files.
 
+## Guided install on a fresh server
+
+Add the DNS records and open the firewall ports in the next section, then run the installer as root. It prompts for the base domain, Let’s Encrypt email, and scoped Cloudflare API token.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Hortlund/tunnl/main/scripts/install.sh |
+  sh -s -- server
+```
+
+The installer selects a stable release and pins it in `/opt/tunnl/.env`. Pass `--version vX.Y.Z-rc.N` to select a published release candidate that supports HTTPS admin access. It installs Docker on Debian 12 or 13 if Docker is missing, starts Compose, and writes the generated admin and client tokens to the private configuration file. If startup fails, rerun with the same version to reuse that configuration. The installer uses the Compose file and settings in the installation directory. Use `https://admin.<base-domain>` with the admin token after the container is ready.
+
+For an existing deployment, update the Compose file in its current project directory and keep its existing `.env` and data volume. Set `TUNNL_ADMIN_PUBLIC=true` to opt in to the HTTPS admin hostname.
+
 ## 1. Set up DNS and firewall rules
 
 Choose a domain you control for public tunnels. The examples use `example.com` and the relay address `relay.example.com:443`.
@@ -36,7 +49,9 @@ Use the staging smoke test below to verify issuance before starting the producti
 
 **Manual TLS.** Set `TUNNL_ACME=false`, `TUNNL_TLS_CERT=/certs/fullchain.pem`, and `TUNNL_TLS_KEY=/certs/privkey.pem`. Put the files in `deploy/certs` or point `TUNNL_CERTS_DIR` at the directory that holds them. The container runs as UID/GID `65532` and needs read access to both files. For public access, use a publicly trusted certificate that covers the relay and all served tunnel names. Use a wildcard certificate if clients can choose or allocate new tunnel names. For a private CA, give clients its PEM bundle with `--ca-cert`. Recreate the server after replacing manual certificate files.
 
-**Admin access.** Set `TUNNL_ADMIN_ADDR=:9090`, `TUNNL_ADMIN_ALLOW_REMOTE=true`, and `TUNNL_ADMIN_TOKEN`. Generate the token with `docker compose run --rm --no-deps tunnld generate-admin-token` and save it directly in `.env`. Compose publishes the admin port on host loopback. Use an SSH port forward to reach it from another machine.
+Generate a dedicated admin token with `docker compose run --rm --no-deps tunnld generate-admin-token` and set `TUNNL_ADMIN_TOKEN` in `.env`. Set `TUNNL_ADMIN_PUBLIC=true` to serve the panel over HTTPS at `admin.<base-domain>` using the wildcard DNS record and certificate.
+
+For a private admin listener, set `TUNNL_ADMIN_ADDR=:9090` and `TUNNL_ADMIN_ALLOW_REMOTE=true`. Compose publishes the port on host loopback. Use an SSH port forward to reach it from another machine.
 
 ```bash
 ssh -N -L 9090:127.0.0.1:9090 operator@server
@@ -57,7 +72,7 @@ docker compose logs --tail=80 tunnld
 
 `--check-config` checks listener syntax, database access, and either the manual certificate files or write access to the ACME storage directory. Startup verifies port availability and reaches Cloudflare and Let's Encrypt if automatic TLS is enabled. The container health check uses `/_tunnl/ready` on loopback. It allows four minutes for first-time certificate issuance and checks every two seconds during startup. The server serves the same readiness check on `status.<base-domain>` when you configure a record for that name.
 
-With admin enabled, use the UI or run the CLI inside the container.
+With the private listener enabled, use the UI or run the CLI inside the container. With the HTTPS admin hostname, set `TUNNL_ADMIN_URL=https://admin.example.com` when using the CLI.
 
 ```bash
 docker compose exec tunnld /usr/local/bin/tunnld admin status
@@ -79,7 +94,7 @@ tunnl --server relay.example.com:443 --port 3001 --domain smoke-test
 curl -fsS https://smoke-test.example.com/
 ```
 
-The user-facing smoke test covers certificate trust, DNS, UDP reachability, and an HTTPS request through the tunnel. Revoke the test token afterward. If the name should be reusable, release its offline reservation in the UI or with `tunnld admin reservations release smoke-test`. To ignore a saved local name while testing a different credential, use `tunnl --no-state`.
+The user-facing smoke test covers certificate trust, DNS, UDP reachability, and an HTTPS request through the tunnel. Revoke the test token afterward. If the name should be reusable, release its offline reservation in the UI or with `tunnld admin reservations release smoke-test`. To test a random name, omit `--domain`. The temporary URL expires when the client disconnects.
 
 ### Staging TLS smoke test
 
@@ -108,6 +123,8 @@ make smoke
 With GoReleaser installed, `goreleaser check` validates the release configuration and `goreleaser release --snapshot --clean` builds both binaries, their archives, and checksums locally.
 
 ## 4. Update and roll back
+
+When upgrading just the client, the older relay can confirm the previously cached name and the client will save it for the current token. Updated relays assign session-only names for automatic tunnels. Existing reservation rows carry no information about how their names were chosen, so the upgrade preserves them. Release any old random names you no longer want in the admin panel.
 
 Record the current `TUNNL_IMAGE`, back up the data, and select the new versioned tag in `.env`. Run `docker compose pull` and `docker compose up -d --wait --wait-timeout 240`. Check `docker compose ps` and repeat the external smoke test. Roll back by restoring the prior image tag and recreating the service. If a release changes the database schema incompatibly, restore the pre-update backup to a fresh volume as part of rollback.
 

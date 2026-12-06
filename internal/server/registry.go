@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"sort"
 	"sync"
 	"time"
@@ -51,15 +50,13 @@ func (r *registry) unregister(value *session) {
 	r.mu.Unlock()
 }
 
-func (r *registry) open(ctx context.Context, domain string) (*quic.Stream, bool, error) {
+func (r *registry) lookup(domain string) *session {
 	r.mu.RLock()
-	value := r.sessions[domain]
-	r.mu.RUnlock()
-	if value == nil {
-		return nil, false, errTunnelOffline
+	defer r.mu.RUnlock()
+	if value := r.sessions[domain]; value != nil && value.conn.Context().Err() == nil {
+		return value
 	}
-	stream, err := value.conn.OpenStreamSync(ctx)
-	return stream, value.reportsResponseSource, err
+	return nil
 }
 
 func (r *registry) count() int {
@@ -69,10 +66,7 @@ func (r *registry) count() int {
 }
 
 func (r *registry) connected(domain string) bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	value := r.sessions[domain]
-	return value != nil && value.conn.Context().Err() == nil
+	return r.lookup(domain) != nil
 }
 
 func (r *registry) snapshot() []sessionInfo {

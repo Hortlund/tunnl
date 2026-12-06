@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	quic "github.com/quic-go/quic-go"
@@ -37,11 +38,23 @@ type Config struct {
 }
 
 type Client struct {
-	config    Config
-	transport *http.Transport
+	config       Config
+	transport    *http.Transport
+	legacyDomain atomic.Pointer[string]
 }
 
 var ErrRejected = errors.New("relay rejected tunnel")
+
+func ValidateRelayAddress(address string) error {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil || host == "" || port == "" {
+		return errors.New("relay address must include a host and port")
+	}
+	if number, err := net.LookupPort("udp", port); err != nil || number < 1 || number > 65535 {
+		return fmt.Errorf("invalid UDP relay port %q", port)
+	}
+	return nil
+}
 
 func New(config Config) (*Client, error) {
 	if config.Server == "" || config.Token == "" || config.Target == nil {
@@ -53,8 +66,8 @@ func New(config Config) (*Client, error) {
 	if config.Target.User != nil || config.Target.Fragment != "" {
 		return nil, errors.New("target URL cannot include credentials or a fragment")
 	}
-	if host, port, err := net.SplitHostPort(config.Server); err != nil || host == "" || port == "" {
-		return nil, errors.New("relay address must include a host and port")
+	if err := ValidateRelayAddress(config.Server); err != nil {
+		return nil, err
 	}
 	if config.Logger == nil {
 		config.Logger = slog.Default()
@@ -109,10 +122,21 @@ func (c *Client) Run(ctx context.Context) error {
 	}
 	deadline, _ := handshake.Deadline()
 	_ = control.SetDeadline(deadline)
-	stateKey := c.config.Server + "|" + c.config.Target.String()
 	domain := c.config.Domain
-	if domain == "" && !c.config.DisableState {
-		domain = loadDomain(stateKey)
+	ephemeral := domain == ""
+	rememberLegacy := ephemeral && !c.config.DisableState
+	var legacyPath, diskDomain string
+	migrating := false
+	if rememberLegacy {
+		legacyPath = c.legacyDomainPath()
+		diskDomain = loadLegacyDomain(legacyPath)
+		domain = diskDomain
+		if remembered := c.legacyDomain.Load(); remembered != nil {
+			domain = *remembered
+		} else if domain == "" {
+			domain = c.loadPreviousDomain()
+			migrating = domain != ""
+		}
 	}
 	if err := protocol.WriteHello(control, protocol.Hello{
 		Version:        protocol.Version,
@@ -120,6 +144,7 @@ func (c *Client) Run(ctx context.Context) error {
 		Domain:         domain,
 		Mode:           "http",
 		ResponseSource: true,
+		EphemeralNames: ephemeral,
 	}); err != nil {
 		return fmt.Errorf("send handshake: %w", err)
 	}
@@ -127,18 +152,22 @@ func (c *Client) Run(ctx context.Context) error {
 	if err := protocol.NewControlReader(control).Decode(&welcome); err != nil {
 		var applicationError *quic.ApplicationError
 		if errors.As(err, &applicationError) && applicationError.Remote && applicationError.ErrorCode == protocol.RejectedCode {
-			return fmt.Errorf("%w: %s", ErrRejected, applicationError.ErrorMessage)
+			return c.relayRejection(applicationError.ErrorMessage, migrating)
 		}
 		return fmt.Errorf("read handshake: %w", err)
 	}
 	if !welcome.OK {
-		return fmt.Errorf("%w: %s", ErrRejected, welcome.Error)
+		return c.relayRejection(welcome.Error, migrating)
 	}
 	_ = control.SetDeadline(time.Time{})
 	cancel()
-	if !c.config.DisableState {
-		if err := saveDomain(stateKey, welcome.Domain); err != nil {
-			c.config.Logger.Warn("could not persist allocated domain", "error", err)
+	if rememberLegacy && !welcome.Temporary && welcome.Domain != "" {
+		assigned := welcome.Domain
+		c.legacyDomain.Store(&assigned)
+		if legacyPath != "" && diskDomain != assigned {
+			if err := saveLegacyDomain(legacyPath, assigned); err != nil {
+				c.config.Logger.Warn("could not remember legacy relay name", "error", err)
+			}
 		}
 	}
 	if c.config.OnReady != nil {

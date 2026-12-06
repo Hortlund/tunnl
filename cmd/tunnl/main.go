@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Hortlund/tunnl/internal/client"
+	"github.com/Hortlund/tunnl/internal/names"
 	"github.com/Hortlund/tunnl/internal/protocol"
 	"github.com/Hortlund/tunnl/internal/version"
 )
@@ -32,20 +33,31 @@ func main() {
 
 func run() error {
 	args := os.Args[1:]
-	if len(args) > 0 && args[0] == "http" {
-		args = args[1:]
+	if len(args) > 0 {
+		switch args[0] {
+		case "http":
+			args = args[1:]
+		case "configure":
+			return configure(args[1:])
+		case "names":
+			return suggestNames(args[1:])
+		}
 	}
 	flags := flag.NewFlagSet("tunnl", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
+	flags.Usage = func() {
+		fmt.Fprintln(flags.Output(), "Usage: tunnl [http] [flags] | tunnl configure [flags] | tunnl names [--count N]")
+		flags.PrintDefaults()
+	}
 	port := flags.Int("port", 0, "local HTTP port to expose")
 	targetValue := flags.String("to", "", "local HTTP URL to forward to")
 	domain := flags.String("domain", "", "requested tunnl subdomain")
-	server := flags.String("server", envOr("TUNNL_SERVER", "relay.tunnl.at:443"), "tunnl relay address")
-	token := flags.String("token", os.Getenv("TUNNL_TOKEN"), "authentication token (or TUNNL_TOKEN)")
+	server := flags.String("server", envOr("TUNNL_SERVER", defaultRelay), "tunnl relay address")
+	token := flags.String("token", "", "authentication token (or TUNNL_TOKEN)")
 	hostHeader := flags.String("host-header", "", "Host header sent to the local service")
 	insecure := flags.Bool("insecure", false, "allow an untrusted relay certificate (development only)")
 	caFile := flags.String("ca-cert", os.Getenv("TUNNL_CA_CERT"), "PEM file containing trusted relay CA certificates for staging or private PKI")
-	noState := flags.Bool("no-state", false, "skip reading or saving automatic domain assignments")
+	noState := flags.Bool("no-state", false, "skip remembering names assigned by older relays")
 	responseHeaderTimeout := flags.Duration("response-header-timeout", envDuration("TUNNL_RESPONSE_HEADER_TIMEOUT", 0), "maximum wait for local response headers (0 disables)")
 	showVersion := flags.Bool("version", false, "print version information")
 	if err := flags.Parse(args); err != nil {
@@ -54,6 +66,23 @@ func run() error {
 	if *showVersion {
 		fmt.Printf("tunnl %s (%s, %s)\n", version.Version, version.Commit, version.Date)
 		return nil
+	}
+	settings, err := loadSettings()
+	if err != nil {
+		return err
+	}
+	explicit := explicitFlags(flags)
+	if !explicit["server"] && settings.Server != "" {
+		*server = envOr("TUNNL_SERVER", settings.Server)
+	}
+	if !explicit["token"] {
+		*token = envOr("TUNNL_TOKEN", settings.tokenForRelay(*server))
+	}
+	if !explicit["port"] && !explicit["to"] {
+		*port, *targetValue = settings.Port, settings.Target
+	}
+	if !explicit["domain"] {
+		*domain = settings.Domain
 	}
 	var roots *x509.CertPool
 	if *caFile != "" {
@@ -70,19 +99,11 @@ func run() error {
 		}
 	}
 	if *token == "" {
-		return errors.New("an authentication token is required; set TUNNL_TOKEN or use --token")
+		return fmt.Errorf("a client token is required for %s; run tunnl configure, set TUNNL_TOKEN, or use --token", *server)
 	}
-	if *targetValue == "" {
-		if *port < 1 || *port > 65535 {
-			return errors.New("use --port with a valid local port, or provide --to")
-		}
-		*targetValue = "http://127.0.0.1:" + strconv.Itoa(*port)
-	} else if *port != 0 {
-		return errors.New("--port and --to cannot be used together")
-	}
-	target, err := url.Parse(*targetValue)
-	if err != nil || target.Host == "" {
-		return errors.New("--to must be a complete HTTP URL")
+	target, err := targetURL(*port, *targetValue)
+	if err != nil {
+		return err
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -96,8 +117,8 @@ func run() error {
 		Target:                target,
 		HostHeader:            *hostHeader,
 		InsecureSkipVerify:    *insecure,
-		RootCAs:               roots,
 		DisableState:          *noState,
+		RootCAs:               roots,
 		ResponseHeaderTimeout: *responseHeaderTimeout,
 		Logger:                logger,
 		OnReady: func(welcome protocol.Welcome) {
@@ -106,11 +127,11 @@ func run() error {
 		},
 	}
 
+	tunnel, err := client.New(config)
+	if err != nil {
+		return err
+	}
 	for {
-		tunnel, err := client.New(config)
-		if err != nil {
-			return err
-		}
 		err = tunnel.Run(ctx)
 		if ctx.Err() != nil || err == nil {
 			return nil
@@ -132,6 +153,45 @@ func run() error {
 			}
 		}
 	}
+}
+
+func targetURL(port int, value string) (*url.URL, error) {
+	if value == "" {
+		if port < 1 || port > 65535 {
+			return nil, errors.New("use --port with a valid local port, or provide --to")
+		}
+		value = "http://127.0.0.1:" + strconv.Itoa(port)
+	} else if port != 0 {
+		return nil, errors.New("--port and --to cannot be used together")
+	}
+	target, err := url.Parse(value)
+	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Hostname() == "" {
+		return nil, errors.New("--to must be a complete HTTP or HTTPS URL")
+	}
+	if target.User != nil || target.Fragment != "" {
+		return nil, errors.New("target URL cannot include credentials or a fragment")
+	}
+	return target, nil
+}
+
+func suggestNames(args []string) error {
+	flags := flag.NewFlagSet("tunnl names", flag.ContinueOnError)
+	count := flags.Int("count", 10, "number of names to suggest (1–100)")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 || *count < 1 || *count > 100 {
+		return errors.New("usage: tunnl names [--count N], where N is between 1 and 100")
+	}
+	seen := make(map[string]bool, *count)
+	for len(seen) < *count {
+		name := names.Random()
+		if !seen[name] {
+			seen[name] = true
+			fmt.Println(name)
+		}
+	}
+	return nil
 }
 
 func envOr(key, fallback string) string {

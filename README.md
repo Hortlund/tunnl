@@ -10,7 +10,7 @@ Fast, reliable, self-hosted tunnels for exposing local HTTP services to the inte
 ## Why tunnl
 
 - Stable custom subdomains remain reserved across disconnects and server restarts.
-- Random subdomains are saved locally and reused automatically.
+- Random subdomains combine a playful name with a unique session suffix and expire on disconnect.
 - Independent QUIC streams prevent one slow request from blocking other requests.
 - Automatic reconnect uses exponential backoff and jitter.
 - HTTP bodies and responses are streamed with backpressure.
@@ -18,25 +18,39 @@ Fast, reliable, self-hosted tunnels for exposing local HTTP services to the inte
 - One server supports multiple clients with separate authentication tokens.
 - The base domain, listeners, certificates, and public port are configurable.
 
-## Client usage
+## Install and use the client
+
+On macOS or Linux, install the client into `/usr/local/bin` and save your relay and local port. The installer prompts for a client token.
 
 ```bash
-export TUNNL_TOKEN='the-token-issued-by-the-server-owner'
+curl -fsSL https://raw.githubusercontent.com/Hortlund/tunnl/main/scripts/install.sh |
+  sh -s -- client --server relay.tunnl.at:443 --port 3001
+```
 
-# Expose localhost:3001 using an automatically allocated stable subdomain.
-tunnl --port 3001
+Pass `--version vX.Y.Z-rc.N` to install a published release candidate that includes `tunnl configure`. On Windows, extract the client ZIP from [GitHub Releases](https://github.com/Hortlund/tunnl/releases) into a directory on your PATH and run `tunnl configure --server relay.tunnl.at:443 --port 3001`.
+
+```bash
+# Use the saved target and get a random subdomain.
+tunnl
+
+# Suggest names without connecting or reserving them.
+tunnl names --count 10
 
 # Reserve and use geph.tunnl.at.
-tunnl --port 3001 --domain geph
+tunnl --domain geph
 
 # Forward to another host or service on the client's network.
 tunnl --to http://192.168.1.50:8080 --domain dashboard
 
 # Override the Host header received by the local service.
-tunnl --port 3001 --domain app --host-header localhost:3001
+tunnl --domain app --host-header localhost:3001
 ```
 
-The client persists automatically allocated names in the operating system's user configuration directory. A requested name is permanently associated with the client's token in the server database.
+Run `tunnl configure` again to update your defaults. The client stores settings and the token in `tunnl/config.json` under your OS user configuration directory. Flags override saved settings for a run. If you connect to another relay using `--server` or `TUNNL_SERVER`, supply its token with `--token` or `TUNNL_TOKEN`. To switch your saved relay, run `tunnl configure --server HOST:PORT` and enter the token for that relay.
+
+A name selected with `--domain` stays reserved for your token until an admin releases it. Automatic URLs such as `tmp-diabolic-ramen-7ac84e51bc0f36d920a7a61e` belong to a single session. They use a separate namespace and cannot be claimed with `--domain`. Offline names return the same HTTP 404 as unassigned names.
+
+On older relays, the client remembers the assigned name and reuses it on reconnect to avoid accumulating reservations. Use `--no-state` to skip this legacy behavior.
 
 The relay sets `X-Robots-Tag: noindex, nofollow` on public responses. Search engines that honor it need to be able to read the response, so a `robots.txt` rule that blocks crawling can hide the directive. Use application authentication to restrict who can open a tunnel URL.
 
@@ -84,11 +98,20 @@ TCP and UDP can share the same numeric port, so production maps both HTTPS/TCP a
 
 Deploy `tunnld` with Docker Compose on a single host. The Compose service stores SQLite and ACME state in a persistent volume and requires a configured TLS source by default. GitHub Releases provide both client and server binaries for Linux, macOS, and Windows on AMD64 and ARM64. Server images for Linux AMD64 and ARM64 are published to `ghcr.io/hortlund/tunnl-server`.
 
+For a fresh Linux server using Cloudflare DNS, run the guided installer as root. It installs Docker on Debian 12 or 13 when needed and stores the pinned deployment, generated tokens, and certificate settings in `/opt/tunnl`.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Hortlund/tunnl/main/scripts/install.sh |
+  sh -s -- server
+```
+
 Follow the [production runbook](docs/production.md) for DNS, certificates, first boot, smoke testing, updates, rollback, and volume backups.
 
 ## Optional admin panel
 
-The admin panel is embedded in `tunnld` and has no separate frontend runtime. It is disabled unless an admin address is configured. Generate a dedicated admin token and bind the panel to loopback:
+Set `TUNNL_ADMIN_PUBLIC=true` and a dedicated `TUNNL_ADMIN_TOKEN` to open the embedded panel at `https://admin.<base-domain>`. The existing wildcard DNS record and certificate cover the admin hostname.
+
+You can also configure a private listener for local or SSH-forwarded access.
 
 ```bash
 export TUNNL_ADMIN_TOKEN="$(tunnld generate-admin-token)"
@@ -168,7 +191,8 @@ The preview shows the desired wildcard and DNS-only relay records and detects co
 | `TUNNL_RESPONSE_HEADER_TIMEOUT` | `0` | Maximum wait for local response headers; zero disables it |
 | `TUNNL_TRUST_PROXY_HEADERS` | `false` | Preserve forwarding headers from a trusted ingress proxy |
 | `TUNNL_HEARTBEAT_TIMEOUT` | `40s` | Maximum delay between client heartbeats before disconnecting |
-| `TUNNL_ADMIN_ADDR` | empty | Optional admin UI/API listener; empty disables it |
+| `TUNNL_ADMIN_ADDR` | empty | Optional private admin UI/API listener |
+| `TUNNL_ADMIN_PUBLIC` | `false` | Serve the admin UI/API over HTTPS at `admin.<base-domain>` |
 | `TUNNL_ADMIN_TOKEN` | required with admin | Admin UI/API authentication token of at least 32 characters |
 | `TUNNL_ADMIN_ALLOW_REMOTE` | `false` | Permit an explicitly protected non-loopback admin bind |
 | `TUNNL_ADMIN_URL` | `http://127.0.0.1:9090` | Admin API URL used by `tunnld admin` commands |

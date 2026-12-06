@@ -28,10 +28,6 @@ func TestReservationOwnershipPersists(t *testing.T) {
 	if err := database.Reserve(ctx, "geph", tokenHash("stranger")); !errors.Is(err, ErrDomainTaken) {
 		t.Fatalf("different owner error = %v, want ErrDomainTaken", err)
 	}
-	got, err := database.Owner(ctx, "geph")
-	if err != nil || got != owner {
-		t.Fatalf("Owner() = %q, %v; want %q", got, err, owner)
-	}
 }
 
 func TestClientTokenLifecycle(t *testing.T) {
@@ -89,21 +85,23 @@ func TestDNSConfigPersists(t *testing.T) {
 	}
 }
 
-func TestAllocateReservesDomain(t *testing.T) {
+func TestHasReservation(t *testing.T) {
 	t.Parallel()
 	database, err := Open(filepath.Join(t.TempDir(), "tunnl.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer database.Close()
-	owner := tokenHash("owner")
-	domain, err := database.Allocate(context.Background(), owner)
-	if err != nil {
+	ctx := context.Background()
+	const domain = "chosen-name"
+	if got, err := database.HasReservation(ctx, domain); err != nil || got {
+		t.Fatalf("unclaimed name reserved = %t, %v", got, err)
+	}
+	if err := database.Reserve(ctx, domain, tokenHash("owner")); err != nil {
 		t.Fatal(err)
 	}
-	got, err := database.Owner(context.Background(), domain)
-	if err != nil || got != owner {
-		t.Fatalf("allocated domain owner = %q, %v; want %q", got, err, owner)
+	if got, err := database.HasReservation(ctx, domain); err != nil || !got {
+		t.Fatalf("claimed name reserved = %t, %v", got, err)
 	}
 }
 

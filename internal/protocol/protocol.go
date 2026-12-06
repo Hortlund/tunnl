@@ -41,6 +41,7 @@ type Hello struct {
 	Domain         string `json:"domain,omitempty"`
 	Mode           string `json:"mode"`
 	ResponseSource bool   `json:"response_source,omitempty"`
+	EphemeralNames bool   `json:"ephemeral_names,omitempty"` // Domain is a fallback for older relays.
 }
 
 type Welcome struct {
@@ -49,15 +50,21 @@ type Welcome struct {
 	Domain         string `json:"domain,omitempty"`
 	URL            string `json:"url,omitempty"`
 	ResponseSource bool   `json:"response_source,omitempty"`
+	Temporary      bool   `json:"temporary,omitempty"`
 }
 
 type Control struct {
 	Type string `json:"type"`
 }
 
-// WriteHello drops the optional response source capability if the legacy frame budget requires it.
+// WriteHello drops optional capabilities if the legacy frame budget requires it.
 func WriteHello(stream io.Writer, hello Hello) error {
 	frame, err := json.Marshal(hello)
+	if err == nil && len(frame) > maxFrameBytes && hello.EphemeralNames {
+		hello.Domain = ""
+		hello.EphemeralNames = false
+		frame, err = json.Marshal(hello)
+	}
 	if err == nil && len(frame) > maxFrameBytes && hello.ResponseSource {
 		hello.ResponseSource = false
 		frame, err = json.Marshal(hello)

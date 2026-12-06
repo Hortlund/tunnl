@@ -28,9 +28,14 @@ import (
 	"github.com/Hortlund/tunnl/internal/tlsutil"
 )
 
+const (
+	adminReadTimeout  = 15 * time.Second
+	adminWriteTimeout = 30 * time.Second
+)
+
 var (
-	errTunnelOffline  = errors.New("tunnel is offline")
-	errAuthentication = errors.New("authentication failed")
+	errAuthentication  = errors.New("authentication failed")
+	errTemporaryDomain = errors.New("temporary tunnel names cannot be reserved")
 )
 
 type Config struct {
@@ -51,6 +56,7 @@ type Config struct {
 	ACMEStorage        string
 	ACMEStaging        bool
 	AdminAddr          string
+	AdminPublic        bool
 	AdminToken         string
 	AdminAllowRemote   bool
 	CloudflareAPIToken string
@@ -86,6 +92,9 @@ func New(config Config) (*Server, error) {
 	}
 	if config.QUICAddr == "" {
 		return nil, errors.New("QUIC address is required")
+	}
+	if config.AdminPublic && config.HTTPSAddr == "" {
+		return nil, errors.New("public admin access requires an HTTPS listener")
 	}
 	if err := validateListeners(config); err != nil {
 		return nil, err
@@ -136,12 +145,12 @@ func New(config Config) (*Server, error) {
 		database.Close()
 		return nil, fmt.Errorf("count client tokens: %w", err)
 	}
-	if len(config.AuthTokens) == 0 && managedTokens == 0 && config.AdminAddr == "" {
+	if len(config.AuthTokens) == 0 && managedTokens == 0 && config.AdminAddr == "" && !config.AdminPublic {
 		database.Close()
 		return nil, errors.New("at least one client token or an enabled admin listener is required")
 	}
 	service := &Server{config: config, store: database, registry: newRegistry(), metrics: newMetrics(), logger: config.Logger}
-	if config.AdminAddr != "" {
+	if config.AdminAddr != "" || config.AdminPublic {
 		handler, err := admin.NewHandler(config.AdminToken, service, config.Logger)
 		if err != nil {
 			database.Close()
@@ -228,7 +237,7 @@ func (s *Server) Run(ctx context.Context) error {
 		servers = append(servers, &http.Server{Addr: s.config.HTTPSAddr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, TLSConfig: certificateSource.TLSConfig(tls.VersionTLS12)})
 	}
 	if s.config.AdminAddr != "" {
-		servers = append(servers, &http.Server{Addr: s.config.AdminAddr, Handler: s.admin, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10})
+		servers = append(servers, &http.Server{Addr: s.config.AdminAddr, Handler: s.admin, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: adminReadTimeout, WriteTimeout: adminWriteTimeout, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10})
 	}
 	listeners := make([]net.Listener, 0, len(servers))
 	for _, httpServer := range servers {
@@ -350,7 +359,9 @@ func (s *Server) handleTunnel(ctx context.Context, conn *quic.Conn, handshakeDon
 		reject("unsupported tunnel mode")
 		return
 	}
-	if hello.Domain != "" {
+	if hello.EphemeralNames {
+		hello.Domain = ""
+	} else if hello.Domain != "" {
 		hello.Domain, err = names.Normalize(hello.Domain)
 		if err != nil {
 			reject(err.Error())
@@ -360,7 +371,7 @@ func (s *Server) handleTunnel(ctx context.Context, conn *quic.Conn, handshakeDon
 
 	value, err := s.registerTunnel(handshake, conn, hello)
 	if err != nil {
-		if errors.Is(err, errAuthentication) || errors.Is(err, store.ErrDomainTaken) {
+		if errors.Is(err, errAuthentication) || errors.Is(err, store.ErrDomainTaken) || errors.Is(err, errTemporaryDomain) {
 			reject(err.Error())
 		} else {
 			s.logger.Warn("register tunnel", "error", err)
@@ -375,8 +386,14 @@ func (s *Server) handleTunnel(ctx context.Context, conn *quic.Conn, handshakeDon
 	if s.config.PublicPort != 0 && s.config.PublicPort != 443 {
 		publicURL += fmt.Sprintf(":%d", s.config.PublicPort)
 	}
+	reportedDomain := domain
+	if hello.Domain == "" && !hello.EphemeralNames {
+		// Older clients would persist Domain and request a durable reservation on reconnect.
+		reportedDomain = ""
+	}
 	if err := encoder.Encode(protocol.Welcome{
-		OK: true, Domain: domain, URL: publicURL, ResponseSource: value.reportsResponseSource,
+		OK: true, Domain: reportedDomain, URL: publicURL, ResponseSource: value.reportsResponseSource,
+		Temporary: hello.Domain == "",
 	}); err != nil {
 		return
 	}
@@ -411,8 +428,18 @@ func (s *Server) registerTunnel(ctx context.Context, conn *quic.Conn, hello prot
 	tokenHash := hashToken(hello.Token)
 	domain := hello.Domain
 	if domain == "" {
-		domain, err = s.store.Allocate(ctx, tokenHash)
+		domain, err = s.allocateDomain(ctx)
 	} else {
+		if names.IsTemporary(domain) {
+			// Existing named reservations retain ownership if they predate this namespace.
+			reserved, err := s.store.HasReservation(ctx, domain)
+			if err != nil {
+				return nil, err
+			}
+			if !reserved {
+				return nil, errTemporaryDomain
+			}
+		}
 		err = s.store.Reserve(ctx, domain, tokenHash)
 	}
 	if err != nil {
@@ -424,6 +451,24 @@ func (s *Server) registerTunnel(ctx context.Context, conn *quic.Conn, hello prot
 	}
 	s.registry.register(value)
 	return value, nil
+}
+
+// Registration holds tokenMu across name selection and insertion into the registry.
+func (s *Server) allocateDomain(ctx context.Context) (string, error) {
+	for range 32 {
+		domain := names.RandomTemporary()
+		if s.registry.connected(domain) {
+			continue
+		}
+		reserved, err := s.store.HasReservation(ctx, domain)
+		if err != nil {
+			return "", err
+		}
+		if !reserved {
+			return domain, nil
+		}
+	}
+	return "", errors.New("could not allocate an available domain")
 }
 
 func (s *Server) authenticate(ctx context.Context, token string) (bool, error) {
@@ -446,6 +491,19 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/", s.proxy)
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("X-Robots-Tag", "noindex, nofollow")
+		if strings.EqualFold(hostWithoutPort(request.Host), "admin."+s.config.BaseDomain) {
+			if request.TLS == nil || !s.config.AdminPublic {
+				http.NotFound(writer, request)
+				return
+			}
+			// Public tunnels can stream indefinitely. Apply deadlines only to admin requests.
+			controller := http.NewResponseController(writer)
+			now := time.Now()
+			_ = controller.SetReadDeadline(now.Add(adminReadTimeout))
+			_ = controller.SetWriteDeadline(now.Add(adminWriteTimeout))
+			s.admin.ServeHTTP(writer, request)
+			return
+		}
 		mux.ServeHTTP(writer, request)
 	})
 }
@@ -481,11 +539,6 @@ func (s *Server) statusHost(host string) bool {
 
 func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 	s.metrics.totalRequests.Add(1)
-	if request.Header.Get("Upgrade") != "" {
-		s.metrics.failedRequests.Add(1)
-		http.Error(writer, "protocol upgrades are not supported yet", http.StatusNotImplemented)
-		return
-	}
 	host := hostWithoutPort(request.Host)
 	suffix := "." + s.config.BaseDomain
 	if !strings.HasSuffix(strings.ToLower(host), suffix) {
@@ -499,12 +552,29 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 		http.Error(writer, "invalid tunnl host", http.StatusNotFound)
 		return
 	}
+	value := s.registry.lookup(domain)
+	if value == nil {
+		s.metrics.failedRequests.Add(1)
+		writer.Header().Set("Cache-Control", "no-store")
+		http.NotFound(writer, request)
+		return
+	}
+	if request.Header.Get("Upgrade") != "" {
+		s.metrics.failedRequests.Add(1)
+		http.Error(writer, "protocol upgrades are not supported yet", http.StatusNotImplemented)
+		return
+	}
 	streamCtx, cancel := context.WithTimeout(request.Context(), 15*time.Second)
 	defer cancel()
-	stream, reportsResponseSource, err := s.registry.open(streamCtx, domain)
+	stream, err := value.conn.OpenStreamSync(streamCtx)
 	if err != nil {
 		s.metrics.failedRequests.Add(1)
-		http.Error(writer, "tunnel is offline", http.StatusBadGateway)
+		if value.conn.Context().Err() != nil {
+			writer.Header().Set("Cache-Control", "no-store")
+			http.NotFound(writer, request)
+		} else {
+			http.Error(writer, "could not open tunnel stream", http.StatusBadGateway)
+		}
 		return
 	}
 	defer stream.Close()
@@ -527,7 +597,7 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 
 	requestWrite := make(chan error, 1)
 	go func() { requestWrite <- outgoing.Write(stream) }()
-	response, originResponse, err := readTunnelResponse(stream, outgoing, reportsResponseSource)
+	response, originResponse, err := readTunnelResponse(stream, outgoing, value.reportsResponseSource)
 	if err != nil {
 		s.metrics.failedRequests.Add(1)
 		finishRequestWrite(request, stream, requestWrite)

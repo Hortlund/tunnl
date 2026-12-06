@@ -4,6 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -15,7 +18,10 @@ import (
 	"testing"
 	"time"
 
+	quic "github.com/quic-go/quic-go"
+
 	"github.com/Hortlund/tunnl/internal/client"
+	"github.com/Hortlund/tunnl/internal/names"
 	"github.com/Hortlund/tunnl/internal/protocol"
 	"github.com/Hortlund/tunnl/internal/server"
 )
@@ -72,7 +78,6 @@ func TestHTTPForwardingAndStableReservation(t *testing.T) {
 		Domain:             "stable-name",
 		Target:             targetURL,
 		InsecureSkipVerify: true,
-		DisableState:       true,
 		Logger:             logger,
 		OnReady:            func(welcome protocol.Welcome) { ready <- welcome },
 	})
@@ -83,7 +88,7 @@ func TestHTTPForwardingAndStableReservation(t *testing.T) {
 	go func() { clientErrors <- tunnel.Run(clientCtx) }()
 	select {
 	case welcome := <-ready:
-		if welcome.Domain != "stable-name" {
+		if welcome.Domain != "stable-name" || welcome.Temporary {
 			t.Fatalf("domain = %q, want stable-name", welcome.Domain)
 		}
 	case err := <-clientErrors:
@@ -227,7 +232,7 @@ func TestTunnelOriginResponseMetrics(t *testing.T) {
 	ready := make(chan protocol.Welcome, 1)
 	tunnel, err := client.New(client.Config{
 		Server: quicAddr, Token: token, Domain: "response-source", Target: targetURL(t, target.URL),
-		InsecureSkipVerify: true, DisableState: true, Logger: logger,
+		InsecureSkipVerify: true, Logger: logger,
 		OnReady: func(welcome protocol.Welcome) { ready <- welcome },
 	})
 	if err != nil {
@@ -330,7 +335,6 @@ func TestHeartbeatTimeoutDisconnectsClient(t *testing.T) {
 		Domain:             "heartbeat-test",
 		Target:             target,
 		InsecureSkipVerify: true,
-		DisableState:       true,
 		Logger:             logger,
 		OnReady:            func(welcome protocol.Welcome) { ready <- welcome },
 	})
@@ -401,7 +405,6 @@ func TestManagedTokenConnectsAndRevocationDisconnects(t *testing.T) {
 		Domain:             "managed-token",
 		Target:             targetURL(t, "http://127.0.0.1:3001"),
 		InsecureSkipVerify: true,
-		DisableState:       true,
 		Logger:             logger,
 		OnReady:            func(welcome protocol.Welcome) { ready <- welcome },
 	})
@@ -435,6 +438,7 @@ func TestManagedTokenConnectsAndRevocationDisconnects(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("revocation did not disconnect client")
 	}
+	assertOffline(t, httpAddr, "managed-token")
 	if err := service.ReleaseReservation(context.Background(), "managed-token"); err != nil {
 		t.Fatal(err)
 	}
@@ -451,6 +455,176 @@ func TestManagedTokenConnectsAndRevocationDisconnects(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("server did not stop")
 	}
+}
+
+func TestRandomTunnelNamesExpireOnDisconnect(t *testing.T) {
+	t.Parallel()
+	const token = "temporary-tunnel-client"
+	const otherToken = "other-tunnel-client"
+	httpAddr, quicAddr := freeTCPAddr(t), freeUDPAddr(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	service, err := server.New(server.Config{
+		HTTPAddr: httpAddr, QUICAddr: quicAddr, BaseDomain: "tunnl.test",
+		Database: filepath.Join(t.TempDir(), "tunnl.db"), AuthTokens: []string{token, otherToken}, Logger: logger,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	serverCtx, stopServer := context.WithCancel(context.Background())
+	serverDone := make(chan error, 1)
+	go func() { serverDone <- service.Run(serverCtx) }()
+	defer func() {
+		stopServer()
+		if err := <-serverDone; err != nil {
+			t.Error(err)
+		}
+	}()
+	waitForHealth(t, httpAddr)
+
+	clientCtx, stopClient := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stopClient()
+	ready := make(chan protocol.Welcome, 1)
+	config := client.Config{
+		Server: quicAddr, Token: token, Target: targetURL(t, "http://127.0.0.1:3001"),
+		InsecureSkipVerify: true, Logger: logger, OnReady: func(welcome protocol.Welcome) { ready <- welcome },
+	}
+	randomTunnel, err := client.New(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientDone := make(chan error, 1)
+	go func() { clientDone <- randomTunnel.Run(clientCtx) }()
+	var temporaryDomain string
+	select {
+	case welcome := <-ready:
+		if !welcome.Temporary {
+			t.Fatal("automatic tunnel was not marked temporary")
+		}
+		temporaryDomain = welcome.Domain
+	case err := <-clientDone:
+		t.Fatalf("random tunnel stopped before ready: %v", err)
+	case <-clientCtx.Done():
+		t.Fatal("random tunnel did not become ready")
+	}
+	if !names.IsTemporary(temporaryDomain) {
+		t.Fatalf("random tunnel used a user-selectable name: %q", temporaryDomain)
+	}
+	if values, err := service.Reservations(clientCtx, ""); err != nil || len(values) != 0 {
+		t.Fatalf("random tunnel created a reservation: %#v, %v", values, err)
+	}
+	namedConfig := config
+	namedConfig.Token, namedConfig.Domain = otherToken, temporaryDomain
+	namedTunnel, err := client.New(namedConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := namedTunnel.Run(clientCtx); !errors.Is(err, client.ErrRejected) {
+		t.Fatalf("active random name could be claimed: %v", err)
+	}
+	stopClient()
+	if err := <-clientDone; err != nil {
+		t.Fatal(err)
+	}
+	assertOffline(t, httpAddr, temporaryDomain)
+	if values, err := service.Reservations(context.Background(), ""); err != nil || len(values) != 0 {
+		t.Fatalf("disconnect left a reservation: %#v, %v", values, err)
+	}
+
+	assertLegacyHintIgnored(t, service, quicAddr, token)
+
+	nextCtx, stopNext := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stopNext()
+	if err := namedTunnel.Run(nextCtx); !errors.Is(err, client.ErrRejected) {
+		t.Fatalf("expired random name could be reserved: %v", err)
+	}
+	config.Token = otherToken
+	nextTunnel, err := client.New(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextDone := make(chan error, 1)
+	go func() { nextDone <- nextTunnel.Run(nextCtx) }()
+	select {
+	case welcome := <-ready:
+		if !names.IsTemporary(welcome.Domain) || welcome.Domain == temporaryDomain {
+			t.Errorf("next tunnel received an invalid or previously used name: %q", welcome.Domain)
+		}
+		assertOffline(t, httpAddr, temporaryDomain)
+		stopNext()
+		if err := <-nextDone; err != nil {
+			t.Fatal(err)
+		}
+	case err := <-nextDone:
+		t.Fatalf("next random tunnel failed: %v", err)
+	case <-nextCtx.Done():
+		t.Fatal("next random tunnel did not connect")
+	}
+}
+
+func assertLegacyHintIgnored(t *testing.T, service *server.Server, address, token string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	connection, err := quic.DialAddr(ctx, address, &tls.Config{
+		InsecureSkipVerify: true, NextProtos: []string{protocol.ALPN},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.CloseWithError(0, "test complete")
+	stream, err := connection.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline, _ := ctx.Deadline()
+	_ = stream.SetDeadline(deadline)
+	const legacyName = "old-otter-1234"
+	if err := json.NewEncoder(stream).Encode(protocol.Hello{
+		Version: protocol.Version, Token: token, Domain: legacyName, Mode: "http", EphemeralNames: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var welcome protocol.Welcome
+	if err := protocol.NewControlReader(stream).Decode(&welcome); err != nil {
+		t.Fatal(err)
+	}
+	if !welcome.OK || !welcome.Temporary || !names.IsTemporary(welcome.Domain) {
+		t.Fatalf("updated relay did not assign a temporary name: %#v", welcome)
+	}
+	if values, err := service.Reservations(ctx, legacyName); err != nil || len(values) != 0 {
+		t.Fatalf("legacy hint produced a durable reservation: %#v, %v", values, err)
+	}
+}
+
+func assertOffline(t *testing.T, address, domain string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for ctx.Err() == nil {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Host = domain + ".tunnl.test"
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode == http.StatusNotFound {
+			if string(body) != "404 page not found\n" || response.Header.Get("Cache-Control") != "no-store" {
+				t.Fatalf("offline tunnel exposed an unexpected response: %q, %v", body, response.Header)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("%s still responds as an active tunnel", domain)
 }
 
 func freeTCPAddr(t *testing.T) string {
