@@ -3,6 +3,8 @@ name: Release
 on:
   push:
     tags: ['v*']
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       tag:
@@ -25,6 +27,7 @@ permissions:
 
 jobs:
   plan:
+    if: github.event_name != 'release' || startsWith(github.ref_name, 'v')
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.plan.outputs.tag }}
@@ -41,19 +44,21 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           RELEASE_SOURCE: ${{ inputs.source_sha }}
           PROMOTE_FROM: ${{ inputs.promote_from }}
         run: python3 scripts/release.py plan
 
   ci:
     needs: plan
+    if: needs.plan.outputs.source_sha != ''
     uses: ./.github/workflows/ci.yml
     with:
       source_sha: ${{ needs.plan.outputs.source_sha }}
 
   binaries:
     needs: plan
+    if: needs.plan.outputs.source_sha != ''
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -105,6 +110,7 @@ jobs:
 
   image:
     needs: plan
+    if: needs.plan.outputs.source_sha != ''
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -150,7 +156,7 @@ jobs:
           overwrite: true
 
   publish:
-    if: github.event_name == 'push' || !inputs.dry_run
+    if: github.event_name != 'workflow_dispatch' || !inputs.dry_run
     needs: [plan, ci, binaries, image]
     runs-on: ubuntu-24.04
     concurrency:
@@ -181,6 +187,7 @@ jobs:
           RELEASE_TAG: ${{ needs.plan.outputs.tag }}
           RELEASE_SOURCE: ${{ needs.plan.outputs.source_sha }}
           PROMOTE_FROM: ${{ needs.plan.outputs.promoted_from }}
+          RELEASE_ID: ${{ github.event.release.id }}
         run: |
           printf '%s\n' "$GH_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
           python3 scripts/release.py publish

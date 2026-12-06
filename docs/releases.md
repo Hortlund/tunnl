@@ -2,7 +2,13 @@
 
 CI validates pull requests and pushes to `main` and `release/*`. It runs the Go race suite, native Go tests on Linux ARM64, macOS, and Windows, JavaScript telemetry tests, and Compose smoke tests on Linux AMD64 and ARM64. It also uploads a GoReleaser snapshot with cross-platform archives and checksums.
 
-Versioned releases build and validate the exact commit being released. GitHub Releases contain separate `tunnl` and `tunnld` archives for Linux, macOS, and Windows on AMD64 and ARM64. The server image is available for Linux AMD64 and ARM64 at `ghcr.io/hortlund/tunnl-server`. Each release includes `checksums.txt` for the archives and `release.json` with the exact source SHA and image digest.
+Versioned releases build and validate the exact commit being released. Once the Release workflow passes, GitHub Releases contain separate `tunnl` and `tunnld` archives for Linux, macOS, and Windows on AMD64 and ARM64. The server image is available for Linux AMD64 and ARM64 at `ghcr.io/hortlund/tunnl-server`. Each release includes `checksums.txt` for the archives and `release.json` with the exact source SHA and image digest.
+
+## Publish from GitHub Releases
+
+1. Open **Releases → Draft a new release**. Choose a version tag and a commit on `main` or the matching release branch. Use a tag such as `v1.2.0-rc.1` with **Set as a pre-release** checked, or `v1.2.0` for stable.
+2. Select **Generate release notes**, edit them as needed, and click **Publish release**. This starts the Release workflow for both stable and prerelease versions, including when you select an existing tag.
+3. Wait for the workflow to finish. The release page is public as soon as you publish it. Actions adds the verified archives, checksums, and image digest after the builds and checks pass. Use the Actions flow below to keep the release in draft until its artifacts are ready or if GitHub release immutability is enabled.
 
 ## Create and test a release candidate
 
@@ -44,7 +50,7 @@ Prereleases publish only an exact image tag. Stable releases publish the exact v
 
 - If validation or a build fails, fix the source and use the next unused candidate tag. An existing tag always points to the same commit.
 - If publication fails on the tested commit, rerun the failed jobs while the build artifacts are available. The release workflow retains them for 30 days. If they have expired or were deleted, rerun all jobs to rebuild them. If GitHub has closed the rerun window, dispatch the same tag again and select the original source or promotion candidate.
-- Publication records the verified image digest in the draft before pushing the versioned image. A retry reuses and preserves a matching receipt, and can replace an incomplete receipt using the current verified archive. A digest mismatch stops publication. After publication, a retry can repair the stable image channels using the published release metadata.
+- Publication records the verified image digest before pushing the versioned image. A retry reuses a matching receipt and can replace an incomplete upload using the verified archive. Published releases keep their existing notes and assets, and a mismatch stops publication. Use a new version to publish different content. A retry can also repair the stable image channels using the published release metadata.
 - If a published version needs a code fix, release the next candidate or stable patch. Roll back a deployment by selecting the previous exact image tag or digest.
 - On the first GHCR publication, confirm that the package is linked to this repository and that its visibility matches how hosts pull it. Hosts pulling private packages need registry credentials. [GitHub package permissions](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
 
