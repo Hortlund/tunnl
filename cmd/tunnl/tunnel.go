@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -18,9 +19,9 @@ import (
 )
 
 type relayFlags struct {
-	server, token, caFile string
-	insecure, noState     bool
-	responseHeaderTimeout time.Duration
+	server, token, caFile      string
+	insecure, noState, verbose bool
+	responseHeaderTimeout      time.Duration
 }
 
 func (r *relayFlags) bind(flags *flag.FlagSet) {
@@ -29,6 +30,7 @@ func (r *relayFlags) bind(flags *flag.FlagSet) {
 	flags.BoolVar(&r.insecure, "insecure", false, "allow an untrusted relay certificate (development only)")
 	flags.StringVar(&r.caFile, "ca-cert", os.Getenv("TUNNL_CA_CERT"), "PEM file containing trusted relay CA certificates for staging or private PKI")
 	flags.BoolVar(&r.noState, "no-state", false, "skip remembering names assigned by older relays")
+	flags.BoolVar(&r.verbose, "verbose", false, "show reconnect and request diagnostics")
 	flags.DurationVar(&r.responseHeaderTimeout, "response-header-timeout", envDuration("TUNNL_RESPONSE_HEADER_TIMEOUT", 0), "maximum wait for local response headers (0 disables)")
 }
 
@@ -56,10 +58,14 @@ func (r relayFlags) config(saved settings, explicit map[string]bool) (client.Con
 	if r.token == "" {
 		return client.Config{}, fmt.Errorf("a client token is required for %s; run tunnl configure, set TUNNL_TOKEN, or use --token", r.server)
 	}
+	level := slog.LevelInfo
+	if r.verbose {
+		level = slog.LevelDebug
+	}
 	return client.Config{
 		Server: r.server, Token: r.token, RootCAs: roots,
 		InsecureSkipVerify: r.insecure, DisableState: r.noState, ResponseHeaderTimeout: r.responseHeaderTimeout,
-		Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		Logger: newEventLogger(os.Stderr, level),
 	}, nil
 }
 
@@ -68,37 +74,106 @@ func contextForTunnel() (context.Context, context.CancelFunc) {
 }
 
 func prepareTunnel(config client.Config, label string) (func(context.Context) error, error) {
-	delay := time.Second
-	heading := "tunnl connected"
+	const (
+		initialDelay = 250 * time.Millisecond
+		maxDelay     = 15 * time.Second
+		quietPeriod  = 5 * time.Second
+		stablePeriod = 30 * time.Second
+	)
+	readyLogger := newEventLogger(os.Stdout, slog.LevelInfo)
+	if label == "" {
+		label = config.Domain
+	}
 	if label != "" {
-		heading += " (" + label + ")"
 		config.Logger = config.Logger.With("tunnel", label)
+		readyLogger = readyLogger.With("tunnel", label)
+	}
+	var lastURL string
+	var connectedAt time.Time
+	var reportedOutage bool
+	var statusMu sync.Mutex
+	var notice *time.Timer
+	stopNoticeLocked := func() {
+		if notice != nil {
+			notice.Stop()
+			notice = nil
+		}
+	}
+	scheduleNotice := func(ctx context.Context) {
+		statusMu.Lock()
+		defer statusMu.Unlock()
+		if notice != nil {
+			return
+		}
+		var pending *time.Timer
+		pending = time.AfterFunc(quietPeriod, func() {
+			statusMu.Lock()
+			defer statusMu.Unlock()
+			if notice != pending || ctx.Err() != nil {
+				return
+			}
+			status := "Waiting for relay"
+			if lastURL != "" {
+				status = "Reconnecting"
+			}
+			config.Logger.WarnContext(ctx, status)
+			reportedOutage = true
+		})
+		notice = pending
 	}
 	config.OnReady = func(welcome protocol.Welcome) {
-		delay = time.Second
-		fmt.Printf("\n  %s\n  public: %s\n  target: %s\n", heading, welcome.URL, config.Target.Redacted())
+		connectedAt = time.Now()
+		statusMu.Lock()
+		defer statusMu.Unlock()
+		stopNoticeLocked()
+		status := "Connected"
+		if lastURL != "" {
+			status = "Reconnected"
+		}
+		if lastURL != welcome.URL {
+			readyLogger.Log(context.Background(), levelReady, status, "public", welcome.URL, "target", config.Target.Redacted())
+		} else if reportedOutage {
+			config.Logger.Log(context.Background(), levelReady, status)
+		}
+		lastURL, reportedOutage = welcome.URL, false
 	}
 	tunnel, err := client.New(config)
 	if err != nil {
 		return nil, err
 	}
 	return func(ctx context.Context) error {
+		scheduleNotice(ctx)
+		defer func() {
+			statusMu.Lock()
+			stopNoticeLocked()
+			showStop := lastURL != "" || reportedOutage
+			statusMu.Unlock()
+			if ctx.Err() != nil && showStop {
+				config.Logger.Info("Stopped")
+			}
+		}()
+		delay := initialDelay
 		for {
+			connectedAt = time.Time{}
 			err := tunnel.Run(ctx)
 			if ctx.Err() != nil || err == nil {
 				return nil
 			}
-			if errors.Is(err, client.ErrRejected) || (label != "" && errors.Is(err, client.ErrReplaced)) {
+			if errors.Is(err, client.ErrRejected) || errors.Is(err, client.ErrReplaced) {
 				return err
 			}
-			jitter := time.Duration(rand.IntN(500)) * time.Millisecond
-			config.Logger.Warn("tunnel disconnected; reconnecting", "error", err, "in", delay+jitter)
+			if !connectedAt.IsZero() && time.Since(connectedAt) >= stablePeriod {
+				delay = initialDelay
+			}
+			scheduleNotice(ctx)
+			retryIn := delay - rand.N(delay/3)
+			config.Logger.DebugContext(ctx, "Retrying relay connection", "retry_in", retryIn.Round(time.Millisecond), "error", err)
 			select {
 			case <-ctx.Done():
 				return nil
-			case <-time.After(delay + jitter):
+			case <-time.After(retryIn):
 			}
-			delay = min(2*delay, 30*time.Second)
+			delay = min(2*delay, maxDelay)
 		}
 	}, nil
 }

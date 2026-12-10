@@ -55,6 +55,10 @@ tunnl profile run checkout
 
 To start just the API, run `tunnl profile run checkout api`. Press `Ctrl+C` to stop the tunnels started by that command. Use distinct subdomains for tunnels you run at the same time. Omit `--domain` to get an automatic URL, or use `--to` with a URL in place of `--port`.
 
+Tunnl reconnects automatically after a network interruption. Brief retries are quiet. Longer interruptions show a reconnecting event followed by a recovery event. Local service request failures warn at most once per minute per tunnel. Add `--verbose` to see individual retries and request diagnostics.
+
+Events show the time and, for profiles and named tunnels, the tunnel name. Redirected output also includes the date and UTC offset. Output uses color on supported terminals and plain text when redirected or when `NO_COLOR=1` is set.
+
 Run `tunnl profile set` again with the same profile and tunnel names to replace that entry. Run `tunnl profile remove checkout api` to delete one saved entry, or `tunnl profile remove checkout` to delete the whole saved profile. An admin can release its server reservations once the tunnels are offline. [Admin guide](admin.md#admin-cli)
 
 ## Public URLs and indexing
