@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -27,6 +28,7 @@ import (
 )
 
 func TestHTTPForwardingAndStableReservation(t *testing.T) {
+	truncateResponse := make(chan struct{})
 	target := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("X-Target", "reached")
 		writer.Header().Set("X-Robots-Tag", "index, follow, indexifembedded")
@@ -39,9 +41,20 @@ func TestHTTPForwardingAndStableReservation(t *testing.T) {
 			return
 		}
 		if request.URL.Path == "/reject-upload" {
+			_ = http.NewResponseController(writer).EnableFullDuplex()
 			writer.WriteHeader(http.StatusRequestEntityTooLarge)
 			_, _ = io.WriteString(writer, "rejected")
 			return
+		}
+		if request.URL.Path == "/truncated" {
+			writer.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(writer, "data: ready\n\n")
+			_ = http.NewResponseController(writer).Flush()
+			select {
+			case <-truncateResponse:
+			case <-request.Context().Done():
+			}
+			panic(http.ErrAbortHandler)
 		}
 		_, _ = io.WriteString(writer, "hello through tunnl: "+request.URL.Path)
 	}))
@@ -71,6 +84,7 @@ func TestHTTPForwardingAndStableReservation(t *testing.T) {
 
 	targetURL := targetURL(t, target.URL)
 	clientCtx, stopClient := context.WithCancel(context.Background())
+	defer stopClient()
 	ready := make(chan protocol.Welcome, 1)
 	tunnel, err := client.New(client.Config{
 		Server:             quicAddr,
@@ -176,17 +190,49 @@ func TestHTTPForwardingAndStableReservation(t *testing.T) {
 	if uploadResponse.StatusCode != http.StatusRequestEntityTooLarge || string(uploadBody) != "rejected" {
 		t.Fatalf("early upload response: status=%d body=%q", uploadResponse.StatusCode, uploadBody)
 	}
+	assertEarlyUploadRejection(t, httpAddr)
+	assertOffline(t, httpAddr, "unassigned")
+	status, err := service.Status(t.Context())
+	if err != nil || status.FailedRequests != 0 {
+		t.Fatalf("visitor cancellation, upload rejection, or offline host counted as a failure: status=%+v error=%v", status, err)
+	}
 
-	stopClient()
+	truncatedCtx, cancelTruncated := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelTruncated()
+	truncatedRequest, err := http.NewRequestWithContext(truncatedCtx, http.MethodGet, "http://"+httpAddr+"/truncated", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	truncatedRequest.Host = "stable-name.tunnl.test"
+	truncated, err := http.DefaultClient.Do(truncatedRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer truncated.Body.Close()
+	truncatedBody := bufio.NewReader(truncated.Body)
+	firstEvent, err = truncatedBody.ReadString('\n')
+	if err != nil || firstEvent != "data: ready\n" {
+		t.Fatalf("first event before truncation = %q, error = %v", firstEvent, err)
+	}
+	close(truncateResponse)
+	if _, err := io.ReadAll(truncatedBody); err == nil || truncatedCtx.Err() != nil {
+		t.Fatalf("expected the relay to abort the truncated response, read error = %v, context error = %v", err, truncatedCtx.Err())
+	}
+	status, err = service.Status(t.Context())
+	if err != nil || status.FailedRequests != 1 {
+		t.Fatalf("truncated response should count as a proxy failure: status=%+v error=%v", status, err)
+	}
+
+	stopServer()
 	select {
 	case err := <-clientErrors:
-		if err != nil {
-			t.Fatalf("client shutdown: %v", err)
+		var applicationError *quic.ApplicationError
+		if !errors.As(err, &applicationError) || !applicationError.Remote {
+			t.Fatalf("client did not receive the relay's close: %v", err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("client did not stop")
+		t.Fatal("client waited for its idle timeout after a graceful relay shutdown")
 	}
-	stopServer()
 	select {
 	case err := <-serverErrors:
 		if err != nil {
@@ -194,6 +240,31 @@ func TestHTTPForwardingAndStableReservation(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("server did not stop")
+	}
+}
+
+func assertEarlyUploadRejection(t *testing.T, address string) {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", address, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// Leave the request body incomplete while waiting for the response.
+	if _, err := fmt.Fprint(conn, "POST /reject-upload HTTP/1.1\r\nHost: stable-name.tunnl.test\r\nContent-Length: 16777216\r\n\r\nstart"); err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatalf("tunnel waited for an upload the origin already rejected: %v", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != http.StatusRequestEntityTooLarge || string(body) != "rejected" {
+		t.Fatalf("early upload rejection: status=%d body=%q error=%v", response.StatusCode, body, err)
 	}
 }
 

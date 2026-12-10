@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"sort"
 	"sync"
 	"time"
@@ -15,8 +16,14 @@ type session struct {
 	tokenHash             string
 	remote                string
 	connectedAt           time.Time
-	conn                  *quic.Conn
+	conn                  tunnelConnection
 	reportsResponseSource bool
+}
+
+type tunnelConnection interface {
+	Context() context.Context
+	OpenStreamSync(context.Context) (*quic.Stream, error)
+	CloseWithError(quic.ApplicationErrorCode, string) error
 }
 
 type sessionInfo struct {
@@ -52,6 +59,20 @@ func (r *registry) unregister(value *session) {
 	r.mu.Unlock()
 }
 
+func (r *registry) closeConnections() {
+	r.mu.RLock()
+	connections := make([]tunnelConnection, 0, len(r.sessions))
+	for _, value := range r.sessions {
+		connections = append(connections, value.conn)
+	}
+	r.mu.RUnlock()
+	var closing sync.WaitGroup
+	for _, conn := range connections {
+		closing.Go(func() { _ = conn.CloseWithError(0, "relay shutting down") })
+	}
+	closing.Wait()
+}
+
 func (r *registry) lookup(domain string) *session {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -59,6 +80,19 @@ func (r *registry) lookup(domain string) *session {
 		return value
 	}
 	return nil
+}
+
+func (r *registry) openStream(ctx context.Context, value *session) (*quic.Stream, *session, error) {
+	stream, err := value.conn.OpenStreamSync(ctx)
+	if err != nil && ctx.Err() == nil {
+		// Stream opens can fail before the old connection's context is canceled.
+		// Retry before sending any bytes, and keep the request with its original owner.
+		if replacement := r.lookup(value.domain); replacement != nil && replacement != value && replacement.tokenHash == value.tokenHash {
+			stream, err := replacement.conn.OpenStreamSync(ctx)
+			return stream, replacement, err
+		}
+	}
+	return stream, value, err
 }
 
 func (r *registry) count() int {

@@ -221,8 +221,8 @@ func (s *Server) Run(ctx context.Context) error {
 	quicTLS := certificateSource.TLSConfig(tls.VersionTLS13, protocol.ALPN)
 	listener, err := quic.ListenAddr(s.config.QUICAddr, quicTLS, &quic.Config{
 		HandshakeIdleTimeout: 10 * time.Second,
-		MaxIdleTimeout:       45 * time.Second,
-		KeepAlivePeriod:      15 * time.Second,
+		MaxIdleTimeout:       protocol.QUICIdleTimeout,
+		KeepAlivePeriod:      protocol.QUICKeepAlive,
 		MaxIncomingStreams:   10,
 	})
 	if err != nil {
@@ -282,6 +282,10 @@ func (s *Server) Run(ctx context.Context) error {
 			}(httpServer)
 		}
 		group.Wait()
+		// Notify existing tunnels while the UDP socket is still open, after HTTP has drained.
+		s.tokenMu.Lock()
+		s.registry.closeConnections()
+		s.tokenMu.Unlock()
 		_ = listener.Close()
 	}
 	select {
@@ -447,6 +451,9 @@ func (s *Server) registerTunnel(ctx context.Context, conn *quic.Conn, hello prot
 	if err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	value := &session{
 		domain: domain, tokenHash: tokenHash, remote: conn.RemoteAddr().String(),
 		connectedAt: time.Now().UTC(), conn: conn, reportsResponseSource: hello.ResponseSource,
@@ -544,32 +551,35 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 	host := hostWithoutPort(request.Host)
 	suffix := "." + s.config.BaseDomain
 	if !strings.HasSuffix(strings.ToLower(host), suffix) {
-		s.metrics.failedRequests.Add(1)
+		s.metrics.otherResponses.Add(1)
 		http.Error(writer, "unknown tunnl host", http.StatusNotFound)
 		return
 	}
 	domain := strings.TrimSuffix(strings.ToLower(host), suffix)
 	if strings.Contains(domain, ".") {
-		s.metrics.failedRequests.Add(1)
+		s.metrics.otherResponses.Add(1)
 		http.Error(writer, "invalid tunnl host", http.StatusNotFound)
 		return
 	}
 	value := s.registry.lookup(domain)
 	if value == nil {
-		s.metrics.failedRequests.Add(1)
+		s.metrics.otherResponses.Add(1)
 		writer.Header().Set("Cache-Control", "no-store")
 		http.NotFound(writer, request)
 		return
 	}
 	if request.Header.Get("Upgrade") != "" {
-		s.metrics.failedRequests.Add(1)
+		s.metrics.otherResponses.Add(1)
 		http.Error(writer, "protocol upgrades are not supported yet", http.StatusNotImplemented)
 		return
 	}
 	streamCtx, cancel := context.WithTimeout(request.Context(), 15*time.Second)
-	defer cancel()
-	stream, err := value.conn.OpenStreamSync(streamCtx)
+	stream, value, err := s.registry.openStream(streamCtx, value)
+	cancel()
 	if err != nil {
+		if request.Context().Err() != nil {
+			return
+		}
 		s.metrics.failedRequests.Add(1)
 		if value.conn.Context().Err() != nil {
 			writer.Header().Set("Cache-Control", "no-store")
@@ -579,54 +589,66 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 		}
 		return
 	}
-	defer stream.Close()
-	_ = http.NewResponseController(writer).EnableFullDuplex()
-	requestFinished := make(chan struct{})
-	defer close(requestFinished)
-	go func() {
-		select {
-		case <-request.Context().Done():
-			stream.CancelRead(3)
-			stream.CancelWrite(3)
-		case <-requestFinished:
-		}
-	}()
+	controller := http.NewResponseController(writer)
+	_ = controller.EnableFullDuplex()
+	stopOnCancel := context.AfterFunc(request.Context(), func() {
+		stream.CancelRead(3)
+		stream.CancelWrite(3)
+	})
+	defer stopOnCancel()
 
 	outgoing := request.Clone(request.Context())
 	outgoing.RequestURI = ""
 	removeHopByHopHeaders(outgoing.Header)
 	addForwardingHeaders(outgoing, s.config.TrustProxyHeaders)
 
-	requestWrite := make(chan error, 1)
-	go func() { requestWrite <- outgoing.Write(stream) }()
+	requestWrite := make(chan struct{})
+	go func() {
+		defer close(requestWrite)
+		if err := outgoing.Write(stream); err != nil {
+			stream.CancelWrite(3)
+			return
+		}
+		_ = stream.Close()
+	}()
+	defer finishRequestWrite(controller, request, stream, requestWrite)
 	response, originResponse, err := readTunnelResponse(stream, outgoing, value.reportsResponseSource)
 	if err != nil {
+		stream.CancelRead(3)
+		if request.Context().Err() != nil {
+			return
+		}
 		s.metrics.failedRequests.Add(1)
-		finishRequestWrite(request, stream, requestWrite)
+		s.logger.Debug("tunnel response failed", "domain", domain, "error", err)
 		http.Error(writer, "tunnel response failed", http.StatusBadGateway)
 		return
 	}
-	defer finishRequestWrite(request, stream, requestWrite)
 	defer response.Body.Close()
 	// The relay controls indexing for public tunnel URLs.
 	response.Header.Del("X-Robots-Tag")
 	copyHeaders(writer.Header(), response.Header)
 	writer.Header().Set("Via", "tunnl")
 	writer.WriteHeader(response.StatusCode)
-	var destination io.Writer = writer
+	destination := &publicResponseWriter{Writer: writer}
 	mediaType, _, _ := strings.Cut(response.Header.Get("Content-Type"), ";")
 	if strings.EqualFold(strings.TrimSpace(mediaType), "text/event-stream") {
-		controller := http.NewResponseController(writer)
-		_ = controller.Flush()
-		destination = flushingWriter{Writer: writer, controller: controller}
+		if err := controller.Flush(); err != nil {
+			stream.CancelRead(3)
+			return
+		}
+		destination.flush = controller.Flush
 	}
 	written, err := io.Copy(destination, response.Body)
 	s.metrics.responseBytes.Add(uint64(written))
 	if err != nil {
 		stream.CancelRead(3)
+		if destination.err != nil || request.Context().Err() != nil {
+			return
+		}
 		s.metrics.failedRequests.Add(1)
-		s.logger.Debug("public response ended", "domain", domain, "error", err)
-		return
+		s.logger.Debug("tunnel response ended early", "domain", domain, "error", err)
+		// The status has already been sent. Abort so the visitor detects the truncated response.
+		panic(http.ErrAbortHandler)
 	}
 	if originResponse {
 		s.metrics.originResponses.Add(1)
@@ -657,28 +679,33 @@ func readTunnelResponse(stream io.Reader, request *http.Request, reportsResponse
 	return response, fromOrigin, nil
 }
 
-type flushingWriter struct {
+type publicResponseWriter struct {
 	io.Writer
-	controller *http.ResponseController
+	flush func() error
+	err   error
 }
 
-func (w flushingWriter) Write(data []byte) (int, error) {
+func (w *publicResponseWriter) Write(data []byte) (int, error) {
 	n, err := w.Writer.Write(data)
-	if err == nil {
-		err = w.controller.Flush()
+	if err == nil && w.flush != nil {
+		err = w.flush()
 	}
+	w.err = err
 	return n, err
 }
 
-func finishRequestWrite(request *http.Request, stream *quic.Stream, writeDone <-chan error) {
+func finishRequestWrite(controller *http.ResponseController, request *http.Request, stream *quic.Stream, writeDone <-chan struct{}) {
 	select {
 	case <-writeDone:
 		return
 	default:
 	}
 	stream.CancelWrite(3)
+	// An early response can leave the upload goroutine blocked reading from the visitor.
+	_ = controller.SetReadDeadline(time.Now())
 	_ = request.Body.Close()
 	<-writeDone
+	_ = controller.SetReadDeadline(time.Time{})
 }
 
 func hostWithoutPort(value string) string {

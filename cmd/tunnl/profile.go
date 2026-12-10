@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 
@@ -186,7 +185,7 @@ func startProfile(ctx context.Context, config client.Config, profile string, tun
 		go func() {
 			err := start(ctx)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "tunnl: %s stopped: %v\n", label, err)
+				config.Logger.With("tunnel", label).Error("Tunnel stopped", "error", err)
 				err = fmt.Errorf("%s: %w", label, err)
 			}
 			results <- err
@@ -198,7 +197,10 @@ func startProfile(ctx context.Context, config client.Config, profile string, tun
 			failures = append(failures, err)
 		}
 	}
-	return errors.Join(failures...)
+	if err := errors.Join(failures...); err != nil {
+		return reportedError{err}
+	}
+	return nil
 }
 
 type profileTunnel struct {

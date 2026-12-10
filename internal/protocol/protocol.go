@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"time"
 )
 
 const (
@@ -14,6 +15,9 @@ const (
 	ReplacedCode       = 2
 	maxFrameBytes      = 16 << 10
 	MaxHTTPHeaderBytes = (1 << 20) + (4 << 10)
+	QUICIdleTimeout    = 45 * time.Second
+	QUICKeepAlive      = 5 * time.Second
+	HeartbeatInterval  = 10 * time.Second
 )
 
 // ControlReader reads the newline-delimited frames sent by both endpoints.

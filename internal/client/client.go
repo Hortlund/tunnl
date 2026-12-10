@@ -39,10 +39,13 @@ type Config struct {
 }
 
 type Client struct {
-	config       Config
-	transport    *http.Transport
-	legacyDomain atomic.Pointer[string]
+	config           Config
+	transport        *http.Transport
+	legacyDomain     atomic.Pointer[string]
+	lastLocalWarning atomic.Pointer[time.Time]
 }
+
+const localWarningInterval = time.Minute
 
 var ErrRejected = errors.New("relay rejected tunnel")
 var ErrReplaced = errors.New("tunnel replaced by a newer connection")
@@ -105,8 +108,8 @@ func (c *Client) Run(ctx context.Context) error {
 	}
 	conn, err := quic.DialAddr(ctx, c.config.Server, tlsConfig, &quic.Config{
 		HandshakeIdleTimeout: 10 * time.Second,
-		MaxIdleTimeout:       45 * time.Second,
-		KeepAlivePeriod:      15 * time.Second,
+		MaxIdleTimeout:       protocol.QUICIdleTimeout,
+		KeepAlivePeriod:      protocol.QUICKeepAlive,
 		MaxIncomingStreams:   1_000,
 	})
 	if err != nil {
@@ -173,7 +176,7 @@ func (c *Client) Run(ctx context.Context) error {
 		c.legacyDomain.Store(&assigned)
 		if legacyPath != "" && diskDomain != assigned {
 			if err := saveLegacyDomain(legacyPath, assigned); err != nil {
-				c.config.Logger.Warn("could not remember legacy relay name", "error", err)
+				c.config.Logger.Warn("Could not remember legacy relay name", "error", err)
 			}
 		}
 	}
@@ -213,7 +216,7 @@ func (c *Client) Run(ctx context.Context) error {
 }
 
 func (c *Client) heartbeat(ctx context.Context, control *quic.Stream) error {
-	ticker := time.NewTicker(15 * time.Second)
+	ticker := time.NewTicker(protocol.HeartbeatInterval)
 	defer ticker.Stop()
 	encoder := json.NewEncoder(control)
 	for {
@@ -233,15 +236,17 @@ func (c *Client) heartbeat(ctx context.Context, control *quic.Stream) error {
 
 func (c *Client) handleStream(stream *quic.Stream, reportResponseSource bool) {
 	defer stream.Close()
+	defer stream.CancelRead(1)
 	headerReader := &io.LimitedReader{R: stream, N: protocol.MaxHTTPHeaderBytes}
 	request, err := http.ReadRequest(bufio.NewReader(headerReader))
 	if err != nil {
-		c.config.Logger.Warn("could not read tunneled request", "error", err)
-		stream.CancelRead(1)
+		c.config.Logger.Debug("Could not read tunneled request", "error", err)
 		return
 	}
 	headerReader.N = math.MaxInt64
-	defer request.Body.Close()
+	if request.Body != http.NoBody {
+		request.Body = tunnelRequestBody{Reader: request.Body, stream: stream}
+	}
 	request = request.WithContext(stream.Context())
 	request.RequestURI = ""
 	applyTarget(request.URL, c.config.Target)
@@ -254,13 +259,13 @@ func (c *Client) handleStream(stream *quic.Stream, reportResponseSource bool) {
 
 	response, err := c.transport.RoundTrip(request)
 	if err != nil {
-		c.config.Logger.Warn("local service request failed", "target", c.config.Target.Redacted(), "error", err)
+		c.logLocalRequestFailure(request.Context(), err)
 	} else {
 		defer response.Body.Close()
 	}
 	if reportResponseSource {
 		if writeErr := protocol.WriteResponseSource(stream, err == nil); writeErr != nil {
-			c.config.Logger.Debug("tunnel response ended", "error", writeErr)
+			c.config.Logger.Debug("Tunnel response ended", "error", writeErr)
 			return
 		}
 	}
@@ -268,9 +273,34 @@ func (c *Client) handleStream(stream *quic.Stream, reportResponseSource bool) {
 		writeErrorResponse(stream, http.StatusBadGateway, "local service unavailable")
 		return
 	}
-	if err := response.Write(stream); err != nil && !errors.Is(err, io.EOF) {
-		c.config.Logger.Debug("tunnel response ended", "error", err)
+	if err := response.Write(stream); err != nil {
+		stream.CancelWrite(1)
+		c.config.Logger.Debug("Tunnel response ended", "error", err)
 	}
+}
+
+func (c *Client) logLocalRequestFailure(ctx context.Context, err error) {
+	level := slog.LevelDebug
+	var streamErr *quic.StreamError
+	if ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.As(err, &streamErr) {
+		now := time.Now()
+		previous := c.lastLocalWarning.Load()
+		if (previous == nil || now.Sub(*previous) >= localWarningInterval) && c.lastLocalWarning.CompareAndSwap(previous, &now) {
+			level = slog.LevelWarn
+		}
+	}
+	c.config.Logger.Log(ctx, level, "Local service request failed", "target", c.config.Target.Redacted(), "error", err)
+}
+
+type tunnelRequestBody struct {
+	io.Reader
+	stream *quic.Stream
+}
+
+func (body tunnelRequestBody) Close() error {
+	// The HTTP parser drains unread bodies on Close. Stop the upload at the QUIC stream instead.
+	body.stream.CancelRead(1)
+	return nil
 }
 
 func applyTarget(request, target *url.URL) {

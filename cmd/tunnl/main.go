@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"strconv"
@@ -18,10 +19,17 @@ func main() {
 		if errors.Is(err, flag.ErrHelp) {
 			return
 		}
-		fmt.Fprintln(os.Stderr, "tunnl:", err)
+		var reported reportedError
+		if !errors.As(err, &reported) {
+			newEventLogger(os.Stderr, slog.LevelInfo).Error("Command failed", "error", err)
+		}
 		os.Exit(1)
 	}
 }
+
+type reportedError struct{ error }
+
+func (e reportedError) Unwrap() error { return e.error }
 
 func run() error {
 	args := os.Args[1:]

@@ -1,11 +1,15 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
+	"log/slog"
 	"net/url"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	quic "github.com/quic-go/quic-go"
@@ -64,6 +68,35 @@ func TestResponseHeaderTimeoutConfiguration(t *testing.T) {
 	if withTimeout.transport.ResponseHeaderTimeout != 2*time.Minute {
 		t.Fatalf("configured timeout = %s", withTimeout.transport.ResponseHeaderTimeout)
 	}
+}
+
+func TestLocalRequestWarningsAreRateLimited(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var output bytes.Buffer
+		tunnel := &Client{config: Config{
+			Target: &url.URL{Scheme: "http", Host: "127.0.0.1:3000"},
+			Logger: slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: slog.LevelWarn})),
+		}}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		failure := errors.New("connection refused")
+		tunnel.logLocalRequestFailure(ctx, failure)
+		tunnel.logLocalRequestFailure(t.Context(), &quic.StreamError{Remote: true})
+		if output.Len() != 0 {
+			t.Fatalf("canceled requests produced warnings: %s", &output)
+		}
+		for range 3 {
+			tunnel.logLocalRequestFailure(t.Context(), failure)
+		}
+		if count := strings.Count(output.String(), "level=WARN"); count != 1 {
+			t.Fatalf("got %d warnings during the first interval, want 1", count)
+		}
+		time.Sleep(time.Minute)
+		tunnel.logLocalRequestFailure(t.Context(), failure)
+		if count := strings.Count(output.String(), "level=WARN"); count != 2 {
+			t.Fatalf("got %d warnings after the interval elapsed, want 2", count)
+		}
+	})
 }
 
 func TestClientReportsReplacementBeforeWelcome(t *testing.T) {
