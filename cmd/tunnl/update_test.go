@@ -17,6 +17,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/Hortlund/tunnl/internal/version"
 )
 
 type updateTransport func(*http.Request) (*http.Response, error)
@@ -25,7 +27,86 @@ func (fn updateTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return fn(req)
 }
 
-func TestUpdateLocksBeforeReleaseLookup(t *testing.T) {
+func latestReleaseResponse(req *http.Request) (*http.Response, error) {
+	if req.URL.String() != releasesURL+"/latest" {
+		return nil, fmt.Errorf("unexpected download: %s", req.URL)
+	}
+	final := req.Clone(req.Context())
+	final.URL.Path = "/Hortlund/tunnl/releases/tag/v0.2.1"
+	return &http.Response{StatusCode: http.StatusOK, Request: final, Body: http.NoBody}, nil
+}
+
+func TestUpdateChecksVersionWithoutTakingLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tunnl")
+	if err := os.WriteFile(path, []byte("installed"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A pre-existing lock makes any attempted write fail, even under root.
+	if err := os.Mkdir(path+".update-lock", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	previous := version.Version
+	t.Cleanup(func() { version.Version = previous })
+	for _, tt := range []struct {
+		installed, requested string
+		wantLockError        bool
+	}{
+		{"0.2.1", "", false},
+		{"v0.2.1", "v0.2.1", false},
+		{"0.3.0-rc.1", "", false},
+		{"0.2.1-rc.1", "", true},
+		{"0.2.0", "", true},
+		{"0.2.1", "v0.2.0", true},
+	} {
+		version.Version = tt.installed
+		lookedUp := false
+		client := &http.Client{Transport: updateTransport(func(req *http.Request) (*http.Response, error) {
+			lookedUp = true
+			return latestReleaseResponse(req)
+		})}
+		err := updateExecutable(t.Context(), client, path, tt.requested)
+		if lookedUp != (tt.requested == "") || (tt.wantLockError && !errors.Is(err, os.ErrExist)) || (!tt.wantLockError && err != nil) {
+			t.Errorf("installed %q, requested %q: lookup=%t, err=%v", tt.installed, tt.requested, lookedUp, err)
+		}
+	}
+	if _, err := os.Stat(path + ".update-lock"); err != nil {
+		t.Fatal("another updater's lock was removed")
+	}
+}
+
+func TestUpdateRejectsReplacementDuringReleaseLookup(t *testing.T) {
+	previous := version.Version
+	t.Cleanup(func() { version.Version = previous })
+	for _, installed := range []string{"0.2.0", "0.2.1", "0.3.0-rc.1"} {
+		t.Run(installed, func(t *testing.T) {
+			version.Version = installed
+			path := filepath.Join(t.TempDir(), "tunnl")
+			if err := os.WriteFile(path, []byte("original"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			client := &http.Client{Transport: updateTransport(func(req *http.Request) (*http.Response, error) {
+				if req.URL.String() != releasesURL+"/latest" {
+					t.Fatalf("unexpected download after concurrent update: %s", req.URL)
+				}
+				if err := os.WriteFile(path+".new", []byte("another update"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(path+".new", path); err != nil {
+					t.Fatal(err)
+				}
+				return latestReleaseResponse(req)
+			})}
+			if err := updateExecutable(t.Context(), client, path, ""); err == nil || !strings.Contains(err.Error(), "installed client changed") {
+				t.Fatalf("expected concurrent replacement to stop update, got %v", err)
+			}
+			if _, err := os.Stat(path + ".update-lock"); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("unexpected lock after concurrent replacement: %v", err)
+			}
+		})
+	}
+}
+
+func TestUpdateLocksBeforeAssetDownload(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tunnl")
 	if err := os.WriteFile(path, []byte("installed"), 0o755); err != nil {
 		t.Fatal(err)
@@ -33,19 +114,19 @@ func TestUpdateLocksBeforeReleaseLookup(t *testing.T) {
 	offline := errors.New("offline")
 	client := &http.Client{}
 	client.Transport = updateTransport(func(req *http.Request) (*http.Response, error) {
-		if req.URL.String() != releasesURL+"/latest" {
-			t.Fatalf("unexpected download while looking up latest release: %s", req.URL)
+		if req.URL.String() != releasesURL+"/download/v0.2.1/checksums.txt" {
+			t.Fatalf("unexpected download: %s", req.URL)
 		}
 		if err := updateExecutable(t.Context(), client, path, "v0.3.0"); !errors.Is(err, os.ErrExist) {
 			t.Fatalf("concurrent update should be locked, got %v", err)
 		}
 		return nil, offline
 	})
-	if err := updateExecutable(t.Context(), client, path, ""); !errors.Is(err, offline) {
-		t.Fatalf("lookup error = %v", err)
+	if err := updateExecutable(t.Context(), client, path, "v0.2.1"); !errors.Is(err, offline) {
+		t.Fatalf("download error = %v", err)
 	}
 	if _, err := os.Stat(path + ".update-lock"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("lock should be released after lookup failure, got %v", err)
+		t.Fatalf("lock should be released after download failure, got %v", err)
 	}
 }
 
