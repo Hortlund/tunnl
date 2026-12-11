@@ -78,6 +78,20 @@ type Server struct {
 }
 
 func New(config Config) (*Server, error) {
+	return newServer(config, false)
+}
+
+func CheckConfig(config Config) error {
+	if _, err := newServer(config, true); err != nil {
+		return err
+	}
+	if config.ACMEEnabled {
+		return tlsutil.CheckACMEStorage(config.ACMEStorage)
+	}
+	return nil
+}
+
+func newServer(config Config, checkOnly bool) (*Server, error) {
 	baseDomain, err := names.BaseDomain(config.BaseDomain)
 	if err != nil {
 		return nil, err
@@ -138,24 +152,39 @@ func New(config Config) (*Server, error) {
 	if config.HeartbeatTimeout <= 0 {
 		config.HeartbeatTimeout = 40 * time.Second
 	}
-	database, err := store.Open(config.Database)
-	if err != nil {
-		return nil, err
+	var database *store.Store
+	var managedTokens int
+	if checkOnly {
+		managedTokens, err = store.Check(config.Database)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		database, err = store.Open(config.Database)
+		if err != nil {
+			return nil, err
+		}
+		managedTokens, err = database.CountClientTokens(context.Background())
+		if err != nil {
+			database.Close()
+			return nil, fmt.Errorf("count client tokens: %w", err)
+		}
 	}
-	managedTokens, err := database.CountClientTokens(context.Background())
-	if err != nil {
+	service, err := configureServer(config, database, managedTokens)
+	if err != nil && database != nil {
 		database.Close()
-		return nil, fmt.Errorf("count client tokens: %w", err)
 	}
+	return service, err
+}
+
+func configureServer(config Config, database *store.Store, managedTokens int) (*Server, error) {
 	if len(config.AuthTokens) == 0 && managedTokens == 0 && config.AdminAddr == "" && !config.AdminPublic {
-		database.Close()
 		return nil, errors.New("at least one client token or an enabled admin listener is required")
 	}
 	service := &Server{config: config, store: database, registry: newRegistry(), metrics: newMetrics(), logger: config.Logger}
 	if config.AdminAddr != "" || config.AdminPublic {
 		handler, err := admin.NewHandler(config.AdminToken, service, config.Logger, config.AdminProxyCIDRs...)
 		if err != nil {
-			database.Close()
 			return nil, fmt.Errorf("configure admin listener: %w", err)
 		}
 		service.admin = handler.Routes()

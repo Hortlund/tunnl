@@ -3,12 +3,143 @@ package store
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestOpenAdoptsUnversionedDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	legacy, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy.Close()
+	if _, err := legacy.Exec(schemaMigrations[0]); err != nil {
+		t.Fatal(err)
+	}
+	owner := tokenHash("existing owner")
+	if _, err := legacy.Exec(`INSERT INTO domain_reservations VALUES ('saved', ?, 1, 1)`, owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		opened, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer opened.Close()
+		var current int
+		if err := opened.db.QueryRow("PRAGMA user_version").Scan(&current); err != nil || current != len(schemaMigrations) {
+			t.Fatalf("schema version = %d, error = %v", current, err)
+		}
+		if err := opened.Reserve(t.Context(), "saved", tokenHash("another owner")); !errors.Is(err, ErrDomainTaken) {
+			t.Fatalf("legacy reservation owner was lost: %v", err)
+		}
+		if err := opened.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestCheckCountsTokensWithoutSavingMigrations(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	legacy, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy.Close()
+	if _, err := legacy.Exec(schemaMigrations[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.Exec(`INSERT INTO client_tokens VALUES ('id', 'managed', 'hash', 'tnl_', 1, NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	count, err := Check(path)
+	if err != nil || count != 1 {
+		t.Fatalf("managed token count = %d, error = %v", count, err)
+	}
+	var current int
+	if err := legacy.QueryRow("PRAGMA user_version").Scan(&current); err != nil || current != 0 {
+		t.Fatalf("schema version after check = %d, error = %v", current, err)
+	}
+}
+
+func TestCheckRequiresWALAccessWithoutPendingMigrations(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "restored.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := migrate(t.Context(), db, schemaMigrations, func(conn *sql.Conn) error {
+		_, err := conn.ExecContext(t.Context(), "COMMIT")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Block the WAL index even when tests run as root. The restored database
+	// itself is writable and still uses SQLite's default rollback journal.
+	if err := os.Mkdir(path+"-shm", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Check(path); err == nil {
+		t.Fatal("check accepted a database that cannot open its WAL")
+	}
+	if err := os.Remove(path + "-shm"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Check(path); err != nil {
+		t.Fatalf("check after restoring WAL access: %v", err)
+	}
+}
+
+func TestMigrationRollsBackOnFailure(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "database.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	finish := func(*sql.Conn) error {
+		t.Fatal("finished a failed migration")
+		return nil
+	}
+	if err := migrate(t.Context(), db, []string{"CREATE TABLE example (name TEXT)", "INSERT INTO missing VALUES (1)"}, finish); err == nil {
+		t.Fatal("expected the second migration to fail")
+	}
+	var current, tables int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&current); err != nil || current != 0 {
+		t.Fatalf("schema version after failed migration = %d, error = %v", current, err)
+	}
+	if err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE name = 'example'").Scan(&tables); err != nil || tables != 0 {
+		t.Fatalf("partial schema after failed migration = %d, error = %v", tables, err)
+	}
+}
+
+func TestOpenRejectsNewerSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "future.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("PRAGMA user_version = 99999"); err != nil {
+		t.Fatal(err)
+	}
+	if opened, err := Open(path); err == nil {
+		opened.Close()
+		t.Fatal("opened a database from an unsupported version")
+	}
+}
 
 func TestReservationOwnershipPersists(t *testing.T) {
 	t.Parallel()

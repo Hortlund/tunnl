@@ -43,12 +43,14 @@ func run() error {
 			return suggestNames(args[1:])
 		case "profile":
 			return profileCommand(args[1:])
+		case "update":
+			return updateCommand(args[1:])
 		}
 	}
 	flags := flag.NewFlagSet("tunnl", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "Usage: tunnl [http] [flags] | tunnl configure [flags] | tunnl names [--count N] | tunnl profile <command>")
+		fmt.Fprintln(flags.Output(), "Usage: tunnl [http] [flags] | tunnl configure [flags] | tunnl names [--count N] | tunnl profile <command> | tunnl update [--version TAG]")
 		flags.PrintDefaults()
 	}
 	port := flags.Int("port", 0, "local HTTP port to expose")

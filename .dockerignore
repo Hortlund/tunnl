@@ -10,3 +10,5 @@ internal/admin/telemetry_test.mjs
 **/*.key
 **/.env*
 deploy/certs
+deploy/backups
+deploy/.update.*
