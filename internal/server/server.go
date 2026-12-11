@@ -362,6 +362,14 @@ func (s *Server) acceptTunnels(ctx context.Context, listener *quic.Listener) err
 	}
 }
 
+func (s *Server) publicURL(domain string) string {
+	url := "https://" + domain + "." + s.config.BaseDomain
+	if s.config.PublicPort != 0 && s.config.PublicPort != 443 {
+		url += fmt.Sprintf(":%d", s.config.PublicPort)
+	}
+	return url
+}
+
 func (s *Server) handleTunnel(ctx context.Context, conn *quic.Conn, handshakeDone func()) {
 	var release sync.Once
 	defer release.Do(handshakeDone)
@@ -417,17 +425,13 @@ func (s *Server) handleTunnel(ctx context.Context, conn *quic.Conn, handshakeDon
 	domain := value.domain
 	s.metrics.totalConnections.Add(1)
 	defer s.registry.unregister(value)
-	publicURL := "https://" + domain + "." + s.config.BaseDomain
-	if s.config.PublicPort != 0 && s.config.PublicPort != 443 {
-		publicURL += fmt.Sprintf(":%d", s.config.PublicPort)
-	}
 	reportedDomain := domain
 	if hello.Domain == "" && !hello.EphemeralNames {
 		// Older clients would persist Domain and request a durable reservation on reconnect.
 		reportedDomain = ""
 	}
 	if err := encoder.Encode(protocol.Welcome{
-		OK: true, Domain: reportedDomain, URL: publicURL, ResponseSource: value.reportsResponseSource,
+		OK: true, Domain: reportedDomain, URL: s.publicURL(domain), ResponseSource: value.reportsResponseSource,
 		Temporary: hello.Domain == "",
 	}); err != nil {
 		return

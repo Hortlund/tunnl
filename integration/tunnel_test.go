@@ -105,6 +105,10 @@ func TestHTTPForwardingAndStableReservation(t *testing.T) {
 		if welcome.Domain != "stable-name" || welcome.Temporary {
 			t.Fatalf("domain = %q, want stable-name", welcome.Domain)
 		}
+		status, err := service.Status(t.Context())
+		if err != nil || len(status.Tunnels) != 1 || status.Tunnels[0].URL != welcome.URL || welcome.URL != "https://stable-name.tunnl.test" {
+			t.Fatalf("admin tunnels = %+v, client URL = %q, error = %v", status.Tunnels, welcome.URL, err)
+		}
 	case err := <-clientErrors:
 		t.Fatalf("client stopped before ready: %v", err)
 	case <-time.After(5 * time.Second):

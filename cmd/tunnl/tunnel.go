@@ -131,7 +131,7 @@ func prepareTunnel(config client.Config, label string) (func(context.Context) er
 			status = "Reconnected"
 		}
 		if lastURL != welcome.URL {
-			readyLogger.Log(context.Background(), levelReady, status, "public", welcome.URL, "target", config.Target.Redacted())
+			readyLogger.Log(context.Background(), levelReady, status, "public", welcome.URL, "target", client.DisplayTarget(config.Target.Redacted()))
 		} else if reportedOutage {
 			config.Logger.Log(context.Background(), levelReady, status)
 		}

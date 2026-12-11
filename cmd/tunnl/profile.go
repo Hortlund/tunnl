@@ -73,6 +73,10 @@ func setProfileTunnel(args []string) error {
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
+	explicit := explicitFlags(flags)
+	if explicit["port"] && explicit["to"] {
+		return errors.New("--port and --to cannot be used together")
+	}
 	target, err := targetURL(*port, *targetValue)
 	if err != nil {
 		return err
@@ -102,7 +106,7 @@ func showProfile(profile string) error {
 		if domain == "" {
 			domain = "(random)"
 		}
-		fmt.Printf("%s\t%s\t%s", tunnel.name, tunnel.Target, domain)
+		fmt.Printf("%s\t%s\t%s", tunnel.name, client.DisplayTarget(tunnel.Target), domain)
 		if tunnel.HostHeader != "" {
 			fmt.Printf("\tHost: %s", tunnel.HostHeader)
 		}

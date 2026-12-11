@@ -20,7 +20,7 @@ func runAdmin(args []string) error {
 		flags.PrintDefaults()
 	}
 	adminURL := flags.String("url", envOr("TUNNL_ADMIN_URL", "http://127.0.0.1:9090"), "admin API URL")
-	adminToken := flags.String("token", os.Getenv("TUNNL_ADMIN_TOKEN"), "admin API token")
+	adminToken := secretFlag(flags, "token", "TUNNL_ADMIN_TOKEN", "admin API token")
 	jsonOutput := flags.Bool("json", false, "print JSON output")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -28,6 +28,9 @@ func runAdmin(args []string) error {
 	command := flags.Args()
 	if len(command) == 0 {
 		return errors.New("admin command required: status, metrics, tokens, reservations, or dns")
+	}
+	if (command[0] == "status" || command[0] == "metrics") && len(command) != 1 {
+		return errors.New("pass admin flags before the command")
 	}
 	client, err := admin.NewClient(*adminURL, *adminToken)
 	if err != nil {
@@ -48,7 +51,11 @@ func runAdmin(args []string) error {
 		fmt.Printf("process: %.1f%% CPU, %s heap, %d goroutines\nstorage: %s database, %s free\n", status.System.CPUPercent, formatAdminBytes(status.System.HeapBytes), status.System.Goroutines, formatAdminBytes(uint64(status.System.DatabaseBytes)), formatAdminBytes(status.System.DiskFreeBytes))
 		fmt.Printf("certificate: %s (%s), expires %s, renewal window %s\n", status.Certificate.State, status.Certificate.Mode, formatAdminTime(status.Certificate.NotAfter), formatAdminTime(status.Certificate.RenewalWindowStart))
 		for _, tunnel := range status.Tunnels {
-			fmt.Printf("  %s.%s  %s  connected %s\n", tunnel.Domain, status.BaseDomain, tunnel.Remote, tunnel.ConnectedAt.Local().Format(time.RFC3339))
+			address := tunnel.URL
+			if address == "" { // Relays before v0.2.0 report only the domain label.
+				address = tunnel.Domain + "." + status.BaseDomain
+			}
+			fmt.Printf("  %s  %s  connected %s\n", address, tunnel.Remote, tunnel.ConnectedAt.Local().Format(time.RFC3339))
 		}
 		return nil
 	case "metrics":
@@ -87,6 +94,9 @@ func runAdminReservations(ctx context.Context, client *admin.Client, args []stri
 		prefix := flags.String("prefix", "", "filter the first 100 matches by domain prefix")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
+		}
+		if flags.NArg() != 0 {
+			return errors.New("usage: tunnld admin reservations list [--prefix NAME]")
 		}
 		reservations, err := client.Reservations(ctx, *prefix)
 		if err != nil {
@@ -146,6 +156,9 @@ func runAdminTokens(ctx context.Context, client *admin.Client, args []string, js
 	}
 	switch args[0] {
 	case "list":
+		if len(args) != 1 {
+			return errors.New("usage: tunnld admin tokens list")
+		}
 		values, err := client.Tokens(ctx)
 		if err != nil {
 			return err
@@ -169,6 +182,9 @@ func runAdminTokens(ctx context.Context, client *admin.Client, args []string, js
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
+		if flags.NArg() != 0 || *label == "" {
+			return errors.New("usage: tunnld admin tokens create --label NAME")
+		}
 		created, err := client.CreateToken(ctx, *label)
 		if err != nil {
 			return err
@@ -184,6 +200,9 @@ func runAdminTokens(ctx context.Context, client *admin.Client, args []string, js
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
+		if flags.NArg() != 0 || *id == "" {
+			return errors.New("usage: tunnld admin tokens revoke --id TOKEN_ID")
+		}
 		if err := client.RevokeToken(ctx, *id); err != nil {
 			return err
 		}
@@ -197,6 +216,9 @@ func runAdminTokens(ctx context.Context, client *admin.Client, args []string, js
 func runAdminDNS(ctx context.Context, client *admin.Client, args []string, jsonOutput bool) error {
 	if len(args) == 0 {
 		return errors.New("DNS command required: show, set, plan, or reconcile")
+	}
+	if (args[0] == "show" || args[0] == "plan") && len(args) != 1 {
+		return errors.New("pass admin flags before the command")
 	}
 	switch args[0] {
 	case "show":
@@ -216,6 +238,9 @@ func runAdminDNS(ctx context.Context, client *admin.Client, args []string, jsonO
 		target := flags.String("target", "", "server IPv4 or IPv6 address")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
+		}
+		if flags.NArg() != 0 {
+			return errors.New("usage: tunnld admin dns set --provider manual|cloudflare [--zone DOMAIN --target IP]")
 		}
 		config, err := client.SetDNS(ctx, admin.DNSConfig{Provider: *provider, Zone: *zone, Target: *target})
 		if err != nil {

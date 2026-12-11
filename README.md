@@ -27,7 +27,8 @@ tunnl --server relay.example.com:443 --port 3001 --domain demo
 | [Server deployment](docs/production.md) | Docker Compose, DNS, TLS, updates, rollback, and backups |
 | [Admin panel and CLI](docs/admin.md) | Client tokens, reserved names, relay status, and Cloudflare DNS |
 | [Configuration reference](docs/configuration.md) | Environment variables and defaults |
-| [Development](docs/development.md) | Local setup, tests, and roadmap |
+| [Development](docs/development.md) | Local setup and tests |
+| [Product roadmap](docs/roadmap.md) | v0.2.0 release checklist and priorities for the next three months |
 | [Architecture](docs/architecture/0001-foundation.md) | Protocol and deployment decisions |
 | [Release guide](docs/releases.md) | Build and publish versioned binaries and server images |
 | [Security](SECURITY.md) | Protect a deployment and report vulnerabilities |

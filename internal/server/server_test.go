@@ -15,6 +15,19 @@ import (
 	"github.com/Hortlund/tunnl/internal/admin"
 )
 
+func TestPublicURL(t *testing.T) {
+	for port, want := range map[int]string{
+		0:     "https://preview.example.test",
+		443:   "https://preview.example.test",
+		18443: "https://preview.example.test:18443",
+	} {
+		s := Server{config: Config{BaseDomain: "example.test", PublicPort: port}}
+		if got := s.publicURL("preview"); got != want {
+			t.Errorf("public port %d: got %q, want %q", port, got, want)
+		}
+	}
+}
+
 func TestConstantTimeEqual(t *testing.T) {
 	t.Parallel()
 	if !constantTimeEqual("correct horse", "correct horse") {

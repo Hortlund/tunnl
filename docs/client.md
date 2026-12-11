@@ -19,13 +19,15 @@ For a release without saved settings, download the client for your platform and 
 
 ## Update the CLI
 
+**Check `tunnl --version` first.** On v0.1.0, running `tunnl update` can start your saved tunnel because that version ignores unknown commands. Once v0.2.0 is available, [reinstall once](releases.md#upgrading-from-v010) without changing your settings.
+
+From v0.2.0 onward, run the following command to update.
+
 ```bash
 tunnl update
 ```
 
 The command downloads the latest stable release for your platform, verifies its checksum, and replaces the binary in its current location. Saved settings, profiles, and tokens are kept. Use `tunnl update --version vX.Y.Z` to select a published version, including a release candidate such as `vX.Y.Z-rc.N`. If your installation directory requires administrator access, run the installed binary with the permissions needed to write to that directory. For example, use `sudo /usr/local/bin/tunnl update` for a root-owned Unix installation. On Windows, the updater leaves the previous executable next to the installed one as `tunnl.exe.previous`.
-
-For an older client without the `update` command, run the Unix installer again without `--server` or `--port`, or replace `tunnl.exe` from the release ZIP on Windows. Then use `tunnl update` for subsequent releases. [GitHub Releases](https://github.com/Hortlund/tunnl/releases)
 
 ## Use the client
 
@@ -49,6 +51,8 @@ tunnl --domain app --host-header localhost:3001
 ```
 
 Run `tunnl configure` again to update your defaults. The client stores settings and the token in `tunnl/config.json` under your OS user configuration directory. Flags override saved settings for a run. If you connect to another relay using `--server` or `TUNNL_SERVER`, supply its token with `--token` or `TUNNL_TOKEN`. To switch your saved relay, run `tunnl configure --server HOST:PORT` and enter the token for that relay.
+
+Use either `--port` or `--to` for one tunnel. The client hides target query strings in connection logs and `profile show`. It still forwards the full query and stores it in saved configurations and profiles.
 
 ## Save tunnels for a project
 

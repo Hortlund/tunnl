@@ -29,6 +29,13 @@ func main() {
 	}
 }
 
+// Keep environment credentials out of flag.PrintDefaults on help and parse errors.
+func secretFlag(flags *flag.FlagSet, name, env, usage string) *string {
+	value := flags.String(name, "", usage+" (or "+env+")")
+	*value = os.Getenv(env)
+	return value
+}
+
 func run() error {
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		return healthcheck()
@@ -54,8 +61,8 @@ func run() error {
 	quicAddr := flags.String("quic-addr", envOr("TUNNL_QUIC_ADDR", ":8443"), "QUIC relay listen address")
 	baseDomain := flags.String("base-domain", envOr("TUNNL_BASE_DOMAIN", "tunnl.at"), "base domain for public tunnels")
 	database := flags.String("database", envOr("TUNNL_DATABASE", ".data/tunnl.db"), "SQLite database path")
-	authToken := flags.String("auth-token", os.Getenv("TUNNL_AUTH_TOKEN"), "shared authentication token (or TUNNL_AUTH_TOKEN)")
-	authTokens := flags.String("auth-tokens", os.Getenv("TUNNL_AUTH_TOKENS"), "comma-separated client tokens (or TUNNL_AUTH_TOKENS)")
+	authToken := secretFlag(flags, "auth-token", "TUNNL_AUTH_TOKEN", "shared authentication token")
+	authTokens := secretFlag(flags, "auth-tokens", "TUNNL_AUTH_TOKENS", "comma-separated client tokens")
 	tlsCert := flags.String("tls-cert", os.Getenv("TUNNL_TLS_CERT"), "TLS certificate path")
 	tlsKey := flags.String("tls-key", os.Getenv("TUNNL_TLS_KEY"), "TLS private key path")
 	requireTLS := flags.Bool("require-tls", false, "require ACME or a supplied TLS certificate and key")
@@ -65,10 +72,10 @@ func run() error {
 	acmeStaging := flags.Bool("acme-staging", false, "use the untrusted Let's Encrypt staging environment")
 	adminAddr := flags.String("admin-addr", os.Getenv("TUNNL_ADMIN_ADDR"), "optional admin UI/API listen address")
 	adminPublic := flags.Bool("admin-public", false, "serve the admin UI/API at admin.<base-domain> over HTTPS")
-	adminToken := flags.String("admin-token", os.Getenv("TUNNL_ADMIN_TOKEN"), "admin UI/API authentication token")
+	adminToken := secretFlag(flags, "admin-token", "TUNNL_ADMIN_TOKEN", "admin UI/API authentication token")
 	adminAllowRemote := flags.Bool("admin-allow-remote", false, "allow the admin listener to bind beyond loopback")
 	adminTrustedProxies := flags.String("admin-trusted-proxies", os.Getenv("TUNNL_ADMIN_TRUSTED_PROXIES"), "comma-separated IP addresses or CIDRs trusted to forward admin client IPs")
-	cloudflareAPIToken := flags.String("cloudflare-api-token", os.Getenv("TUNNL_CLOUDFLARE_API_TOKEN"), "Cloudflare DNS API token")
+	cloudflareAPIToken := secretFlag(flags, "cloudflare-api-token", "TUNNL_CLOUDFLARE_API_TOKEN", "Cloudflare DNS API token")
 	publicPort := flags.Int("public-port", 8443, "HTTPS port included in generated URLs")
 	trustProxyHeaders := flags.Bool("trust-proxy-headers", false, "trust forwarding headers from the ingress proxy")
 	heartbeatTimeout := flags.Duration("heartbeat-timeout", 40*time.Second, "maximum time between client heartbeats")

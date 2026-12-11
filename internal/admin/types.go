@@ -79,6 +79,7 @@ type MetricSample struct {
 
 type Tunnel struct {
 	Domain      string    `json:"domain"`
+	URL         string    `json:"url"`
 	Remote      string    `json:"remote"`
 	ConnectedAt time.Time `json:"connected_at"`
 }

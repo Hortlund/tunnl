@@ -145,6 +145,28 @@ jobs:
         run: docker run --rm tunnl-server:test --version | grep -Fx 'tunnld ci-test (ci-test-commit, 2026-01-01T00:00:00Z)'
       - name: Verify Compose startup and persistent state
         run: sh deploy/smoke.sh tunnl-server:test
+      - uses: actions/setup-go@v7
+        if: matrix.arch == 'amd64'
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        if: matrix.arch == 'amd64'
+        with:
+          node-version: '24'
+      - name: Rehearse v0.1.0 upgrade, admin actions and rollback
+        if: matrix.arch == 'amd64'
+        timeout-minutes: 10
+        run: |
+          fixture=$(mktemp -d)
+          archive=tunnl_0.1.0_linux_amd64.tar.gz
+          curl --retry 3 -fsSL "https://github.com/Hortlund/tunnl/releases/download/v0.1.0/$archive" -o "$fixture/$archive"
+          echo "1a6fe0706f5915dc013b0be398dbb0de2bb3ce07be3377a6d2f0c641988a3637  $fixture/$archive" | sha256sum -c -
+          tar -xzf "$fixture/$archive" -C "$fixture" tunnl
+          go build -mod=readonly -o "$fixture/tunnl-next" ./cmd/tunnl
+          npm install --prefix "$fixture" --ignore-scripts --no-save playwright@1.65.2
+          export NODE_PATH="$fixture/node_modules"
+          export TUNNL_SMOKE_CHROMIUM="$(command -v google-chrome)"
+          python3 deploy/upgrade_smoke.py tunnl-server:test "$fixture/tunnl" "$fixture/tunnl-next"
 
   docker:
     if: always()

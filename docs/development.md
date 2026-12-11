@@ -51,6 +51,8 @@ make lint
 make smoke  # Requires Docker and Compose 2.17.0 or later
 ```
 
+The Linux AMD64 [CI job](../.github/workflows/ci.yml) also runs `python3 deploy/upgrade_smoke.py IMAGE OLD_CLIENT NEW_CLIENT`. Supply a locally built image, the verified v0.1.0 client and a client built from the checkout. Use Compose 2.35 or later. Set `NODE_PATH` to a directory containing Playwright and `TUNNL_SMOKE_CHROMIUM` to your Chrome or Chromium executable. The rehearsal uses temporary Compose projects, loopback ports and disposable credentials. It adapts the installer's host checks and image source in memory so it can test an unpublished build. The published release still needs a staging upgrade with the original installer.
+
 Run the **Release** workflow to build a prerelease, publish a stable release, or promote a tested candidate. CLI versions and image tags omit the Git tag's `v` prefix. See the [release runbook](releases.md) for dry runs, candidate fixes, promotion, and recovery.
 
 ## Reliability model
@@ -67,11 +69,6 @@ Run the **Release** workflow to build a prerelease, publish a stable release, or
 
 ## Roadmap
 
-1. WebSocket-over-TLS fallback for networks that block UDP.
-2. Raw TCP forwarding using allocated public ports.
-3. WebSocket upgrade tunneling and expanded HTTP integration tests.
-4. Public tunnel rate limiting, Prometheus export, and abuse controls.
-5. User-owned custom domains and automated validation.
-6. PostgreSQL and multi-node routing if horizontal scaling becomes necessary.
+The [product roadmap](roadmap.md) tracks v0.2.0 readiness and the next milestones, starting with client diagnostics.
 
 The architecture records describe the design decisions behind the relay. [Protocol and deployment](architecture/0001-foundation.md) · [Admin control plane](architecture/0002-admin-control-plane.md) · [Wildcard TLS](architecture/0003-automatic-wildcard-tls.md)
