@@ -15,6 +15,8 @@ tunnld --admin-addr 127.0.0.1:9090
 
 Open `http://127.0.0.1:9090` and sign in with the admin token. The panel shows 30 minutes of live graphs for requests, failures, bandwidth, tunnels, and process CPU. It also shows Go runtime and storage usage, SQLite metrics, and certificate expiry and renewal status. From the panel you can manage reserved names, client tokens, and DNS settings, and view active connections. Telemetry resets when the server restarts.
 
+On **Overview** or **Tunnels**, use the copy button beside a connected tunnel to get the same public HTTPS URL the client received, including any custom port. If clipboard access is unavailable, select and copy the displayed URL. The URL is also available as `tunnels[].url` in `tunnld admin --json status`.
+
 Proxy failures count errors opening a stream to an active tunnel or receiving its response. Unknown or offline tunnel requests and unsupported upgrades are ordinary relay responses. A visitor canceling an in-flight request ends the request without adding a proxy failure.
 
 Use Docker Engine 28.0 or later for loopback-only admin access through Docker Compose. Enable the listener inside the container as follows. [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/#publishing-ports)

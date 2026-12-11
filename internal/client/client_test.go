@@ -42,6 +42,9 @@ func TestApplyTargetPreservesEscapingAndQueries(t *testing.T) {
 		t.Fatal(err)
 	}
 	applyTarget(request, target)
+	if got := DisplayTarget(target.String()); got != "https://example.com/prefix%2F?[redacted]" {
+		t.Fatalf("displayed target = %q", got)
+	}
 	const want = "https://example.com/prefix%2F/items/a%2Fb?target=1&request=2"
 	if request.String() != want {
 		t.Fatalf("target URL = %q, want %q", request, want)
@@ -74,7 +77,7 @@ func TestLocalRequestWarningsAreRateLimited(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var output bytes.Buffer
 		tunnel := &Client{config: Config{
-			Target: &url.URL{Scheme: "http", Host: "127.0.0.1:3000"},
+			Target: &url.URL{Scheme: "http", Host: "127.0.0.1:3000", RawQuery: "key=private-value"},
 			Logger: slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: slog.LevelWarn})),
 		}}
 		ctx, cancel := context.WithCancel(t.Context())
@@ -90,6 +93,9 @@ func TestLocalRequestWarningsAreRateLimited(t *testing.T) {
 		}
 		if count := strings.Count(output.String(), "level=WARN"); count != 1 {
 			t.Fatalf("got %d warnings during the first interval, want 1", count)
+		}
+		if strings.Contains(output.String(), "private-value") {
+			t.Fatal("local failure log included the target query")
 		}
 		time.Sleep(time.Minute)
 		tunnel.logLocalRequestFailure(t.Context(), failure)

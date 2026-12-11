@@ -8,10 +8,13 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -92,8 +95,8 @@ func testClientTarball(t *testing.T, binary string) []byte {
 	return unixArchive.Bytes()
 }
 
-func TestExtractClientArchiveFormats(t *testing.T) {
-	const binary = "tunnl executable"
+func testClientZip(t *testing.T, binary string) []byte {
+	t.Helper()
 	var windowsArchive bytes.Buffer
 	zipped := zip.NewWriter(&windowsArchive)
 	entry, err := zipped.Create("tunnl.exe")
@@ -106,13 +109,93 @@ func TestExtractClientArchiveFormats(t *testing.T) {
 	if err := zipped.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return windowsArchive.Bytes()
+}
+
+func TestExtractClientArchiveFormats(t *testing.T) {
+	const binary = "tunnl executable"
 	for _, test := range []struct {
 		archive []byte
 		windows bool
-	}{{testClientTarball(t, binary), false}, {windowsArchive.Bytes(), true}} {
+	}{{testClientTarball(t, binary), false}, {testClientZip(t, binary), true}} {
 		var extracted bytes.Buffer
 		if err := extractClient(&extracted, test.archive, test.windows); err != nil || extracted.String() != binary {
 			t.Fatalf("windows=%t: extracted %q, error = %v", test.windows, &extracted, err)
+		}
+	}
+}
+
+// Run the updater from a disposable copy so native CI exercises the OS rules
+// for replacing a running executable, including the Windows backup rename.
+func TestRunningClientUpdate(t *testing.T) {
+	if (runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "windows") || (runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64") {
+		t.Skip("no client release on this platform")
+	}
+	const replacement = "updated client fixture"
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path := os.Getenv("TUNNL_TEST_UPDATE_COPY"); path != "" {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		running, err := os.Stat(self)
+		if err != nil || !os.SameFile(info, running) {
+			t.Fatal("expected to run inside the disposable client")
+		}
+		name := fmt.Sprintf("tunnl_0.2.0_%s_%s", runtime.GOOS, runtime.GOARCH)
+		var archive []byte
+		if runtime.GOOS == "windows" {
+			name += ".zip"
+			archive = testClientZip(t, replacement)
+		} else {
+			name += ".tar.gz"
+			archive = testClientTarball(t, replacement)
+		}
+		const assets = releasesURL + "/download/v0.2.0/"
+		http.DefaultTransport = updateTransport(func(req *http.Request) (*http.Response, error) {
+			response := &http.Response{StatusCode: http.StatusOK, Request: req, Body: http.NoBody}
+			switch req.URL.String() {
+			case releasesURL + "/latest":
+				response.StatusCode = http.StatusFound
+				response.Header = http.Header{"Location": {releasesURL + "/tag/v0.2.0"}}
+			case releasesURL + "/tag/v0.2.0":
+			case assets + "checksums.txt":
+				response.Body = io.NopCloser(strings.NewReader(fmt.Sprintf("%x  %s\n", sha256.Sum256(archive), name)))
+			case assets + name:
+				response.Body = io.NopCloser(bytes.NewReader(archive))
+			default:
+				return nil, fmt.Errorf("unexpected release request %s", req.URL)
+			}
+			return response, nil
+		})
+		if err := updateCommand(nil); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tunnl.exe")
+	original, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, original, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), path, "-test.run=^TestRunningClientUpdate$")
+	cmd.Env = append(os.Environ(), "TUNNL_TEST_UPDATE_COPY="+path)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("self-update: %v\n%s", err, output)
+	}
+	if content, err := os.ReadFile(path); err != nil || string(content) != replacement {
+		t.Fatalf("client was not replaced: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		if previous, err := os.ReadFile(path + ".previous"); err != nil || !bytes.Equal(previous, original) {
+			t.Fatalf("missing original client backup: %v", err)
 		}
 	}
 }

@@ -45,7 +45,10 @@ func (s *Server) Status(ctx context.Context) (admin.Status, error) {
 	}
 	tunnels := make([]admin.Tunnel, 0, len(sessions))
 	for _, value := range sessions {
-		tunnels = append(tunnels, admin.Tunnel{Domain: value.domain, Remote: value.remote, ConnectedAt: value.connectedAt})
+		tunnels = append(tunnels, admin.Tunnel{
+			Domain: value.domain, URL: s.publicURL(value.domain),
+			Remote: value.remote, ConnectedAt: value.connectedAt,
+		})
 	}
 	return admin.Status{
 		Version:          version.Version,

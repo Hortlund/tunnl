@@ -43,7 +43,7 @@ cp .env.example .env
 chmod 600 .env
 ```
 
-Set `TUNNL_BASE_DOMAIN` to the chosen domain. Set `TUNNL_IMAGE` to a versioned published image, for example `ghcr.io/hortlund/tunnl-server:0.1.0` once that version exists. To use the current source checkout before publishing a release, build it with `docker build -t tunnl-server:local ..` and set `TUNNL_IMAGE=tunnl-server:local`.
+Set `TUNNL_BASE_DOMAIN` to the chosen domain. Set `TUNNL_IMAGE` to a versioned published image, using the Docker tag from the selected [release](https://github.com/Hortlund/tunnl/releases). To use the current source checkout before publishing a release, build it with `docker build -t tunnl-server:local ..` and set `TUNNL_IMAGE=tunnl-server:local`.
 
 **Automatic TLS.** Set `TUNNL_ACME=true`, `TUNNL_ACME_EMAIL`, and a Cloudflare API token with **Zone Read** and **DNS Write** restricted to your zone. `tunnld` obtains and renews the wildcard certificate with DNS-01. It writes temporary ACME TXT records independently of the wildcard and relay address records. [Let's Encrypt DNS-01](https://letsencrypt.org/docs/challenge-types/#dns-01-challenge)
 

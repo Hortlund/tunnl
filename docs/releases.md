@@ -4,6 +4,29 @@ CI validates pull requests and pushes to `main` and `release/*`. It runs the Go 
 
 Versioned releases build and validate the exact commit being released. Once the Release workflow passes, GitHub Releases contain separate `tunnl` and `tunnld` archives for Linux, macOS, and Windows on AMD64 and ARM64. The server image is available for Linux AMD64 and ARM64 at `ghcr.io/hortlund/tunnl-server`. Each release includes `checksums.txt` for the archives and `release.json` with the exact source SHA and image digest.
 
+## Upgrading from v0.1.0
+
+The [v0.2.0 checklist](roadmap.md#before-publishing-stable) tracks release readiness. Use these commands **after** the selected version is published. For a staging rehearsal, replace `v0.2.0` with the published candidate tag in both the installer URL and the version argument.
+
+**Client.** Check `tunnl --version`. On v0.1.0, `tunnl update` can start a saved tunnel. On macOS and Linux, rerun the installer once, omitting `--server` and `--port` so it keeps the saved configuration. Set `--bin-dir` if you originally installed outside `/usr/local/bin`.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Hortlund/tunnl/v0.2.0/scripts/install.sh |
+  sh -s -- client --version v0.2.0
+tunnl --version
+```
+
+On Windows, verify the client ZIP against `checksums.txt`, stop running tunnels and replace `tunnl.exe` in its existing directory. All platforms can use [`tunnl update`](client.md#update-the-cli) for later releases.
+
+**Relay and admin.** Schedule a brief interruption. Review the [Compose requirements and rollback steps](production.md#4-update-and-roll-back) and keep an independent backup. Run the following on the Linux host, adjusting the installation directory if necessary.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Hortlund/tunnl/v0.2.0/scripts/install.sh |
+  sudo sh -s -- server --update --install-dir /opt/tunnl --version v0.2.0
+```
+
+Save the backup path printed by the updater. Sign in to the embedded admin panel, check the reserved name and DNS settings, and forward an HTTPS request with the existing client token. Repeat the command to verify the healthy relay stays up.
+
 ## Publish from GitHub Releases
 
 1. Open **Releases → Draft a new release**. Choose a version tag and a commit on `main` or the matching release branch. Use a tag such as `v1.2.0-rc.1` with **Set as a pre-release** checked, or `v1.2.0` for stable.

@@ -6,6 +6,17 @@ import (
 	"testing"
 )
 
+func TestRunRejectsUnexpectedArgumentsBeforeSelectingSavedTarget(t *testing.T) {
+	before := os.Args
+	defer func() { os.Args = before }()
+	for _, args := range [][]string{{"udpate"}, {"http", "3001"}, {"--port", "3001", "extra"}} {
+		os.Args = append([]string{"tunnl"}, args...)
+		if err := run(); err == nil || !strings.Contains(err.Error(), "unexpected argument") {
+			t.Fatalf("run(%v) = %v", args, err)
+		}
+	}
+}
+
 func TestRunScopesSavedTokenToRelay(t *testing.T) {
 	const relay = "relay.example.test:443"
 	writeTestSettings(t, settings{Server: relay, Token: "saved-token"})

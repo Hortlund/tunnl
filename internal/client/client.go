@@ -50,6 +50,15 @@ const localWarningInterval = time.Minute
 var ErrRejected = errors.New("relay rejected tunnel")
 var ErrReplaced = errors.New("tunnel replaced by a newer connection")
 
+// DisplayTarget hides query parameters such as webhook credentials in CLI output.
+// The HTTP transport still uses the complete, validated target URL.
+func DisplayTarget(target string) string {
+	if base, _, found := strings.Cut(target, "?"); found {
+		return base + "?[redacted]"
+	}
+	return target
+}
+
 func ValidateRelayAddress(address string) error {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil || host == "" || port == "" {
@@ -289,7 +298,7 @@ func (c *Client) logLocalRequestFailure(ctx context.Context, err error) {
 			level = slog.LevelWarn
 		}
 	}
-	c.config.Logger.Log(ctx, level, "Local service request failed", "target", c.config.Target.Redacted(), "error", err)
+	c.config.Logger.Log(ctx, level, "Local service request failed", "target", DisplayTarget(c.config.Target.Redacted()), "error", err)
 }
 
 type tunnelRequestBody struct {

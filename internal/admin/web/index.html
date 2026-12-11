@@ -31,6 +31,7 @@
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></symbol>
     <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="9" r="5"/><path d="m12 12 8 8m-3-3 2-2m-4 0 2-2"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v10a1 1 0 0 0 1 1h1"/></symbol>
   </svg>
 
   <a class="skip-link" href="#workspace">Skip to content</a>
@@ -146,7 +147,7 @@
         <section class="card table-card" aria-labelledby="overview-tunnels-title">
           <div class="card-heading"><h2 id="overview-tunnels-title">Active tunnels</h2><a class="text-action" href="#tunnels">Manage tunnels <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a></div>
           <div class="table-wrap">
-            <table><thead><tr><th scope="col">Domain</th><th scope="col">Client address</th><th scope="col">Connected</th></tr></thead><tbody id="overview-tunnels"></tbody></table>
+            <table><thead><tr><th scope="col">Public URL</th><th scope="col">Client address</th><th scope="col">Connected</th></tr></thead><tbody id="overview-tunnels"></tbody></table>
             <p class="empty" id="overview-tunnels-empty">Loading tunnels…</p>
           </div>
         </section>
@@ -199,7 +200,7 @@
         <section class="card table-card" aria-labelledby="active-title">
           <div class="card-heading"><h2 id="active-title">Active tunnels</h2></div>
           <div class="table-wrap">
-            <table><thead><tr><th scope="col">Domain</th><th scope="col">Client address</th><th scope="col">Connected</th></tr></thead><tbody id="tunnel-rows"></tbody></table>
+            <table><thead><tr><th scope="col">Public URL</th><th scope="col">Client address</th><th scope="col">Connected</th></tr></thead><tbody id="tunnel-rows"></tbody></table>
             <p class="empty" id="tunnels-empty">Loading tunnels…</p>
           </div>
         </section>
@@ -211,6 +212,10 @@
               <div class="input-icon"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="reservation-prefix" maxlength="63" placeholder="Domain prefix"></div>
               <button type="submit" class="button button-primary">Find domains</button>
             </form>
+          </div>
+          <div id="reservation-filter" class="filter-summary" hidden>
+            <span id="reservation-query"></span>
+            <button type="button" class="text-action" id="clear-reservations">Clear filter</button>
           </div>
           <div class="table-wrap">
             <table><thead><tr><th scope="col">Domain</th><th scope="col">Status</th><th scope="col">Last connected</th><th scope="col">Actions</th></tr></thead><tbody id="reservation-rows"></tbody></table>
@@ -293,7 +298,7 @@
       <div class="card-heading"><h2 id="secret-title">Client token created</h2><button class="button button-icon" value="close" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
       <p class="muted">Copy this token now. It cannot be retrieved after you close this window.</p>
       <div class="secret-line"><code id="created-secret"></code><button type="button" class="button button-outline" id="copy-secret">Copy token</button></div>
-      <div class="dialog-actions"><button class="button button-primary" value="done">Done</button></div>
+      <div class="dialog-actions"><span class="muted" role="status" id="copy-feedback"></span><button class="button button-primary" value="done">Done</button></div>
     </form>
   </dialog>
   <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-detail">

@@ -71,6 +71,8 @@ func TestProfileValidatesBeforeSavingOrRunning(t *testing.T) {
 		{"../checkout", "web", "--port", "3001"},
 		{"checkout", "../web", "--port", "3001"},
 		{"checkout", "web", "--port", "70000"},
+		{"checkout", "web", "--port", "3001", "--to="},
+		{"checkout", "web", "--port", "0", "--to", "http://localhost"},
 		{"checkout", "web", "--port", "3001", "--domain", "checkout-web.example.test"},
 	} {
 		if err := setProfileTunnel(args); err == nil {

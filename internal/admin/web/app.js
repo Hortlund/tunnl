@@ -21,7 +21,9 @@ let dnsBusy = false;
 let dnsConflict = false;
 let dnsPlanRevision = '';
 let tokenRequest = 0;
+let tokenCopyRequest = 0;
 let tokenSnapshot;
+let tunnelSnapshot;
 let reservationPrefix = '';
 let reservationRequest = 0;
 let reservationSnapshot;
@@ -102,6 +104,22 @@ function cell(row, value, className = '') {
   return element;
 }
 
+// Keep the narrow layout's field names in sync with the table headings.
+function setTableRows(body, rows) {
+  const headers = body.closest('table').tHead.rows[0].cells;
+  for (const row of rows.children) {
+    for (const field of row.cells) {
+      if (field.cellIndex === 0 || field.querySelector('.row-action')) continue;
+      const label = document.createElement('span');
+      label.className = 'field-label';
+      label.setAttribute('aria-hidden', 'true');
+      label.textContent = headers[field.cellIndex].textContent;
+      field.prepend(label);
+    }
+  }
+  body.replaceChildren(rows);
+}
+
 function chip(label, state) {
   const element = document.createElement('span');
   element.className = 'state-chip';
@@ -151,19 +169,48 @@ function renderRefreshNotice() {
   notice.hidden = !error;
 }
 
-function renderTunnels(tunnels, baseDomain, bodyId, emptyId) {
+function renderTunnels(tunnels, bodyId, emptyId, needsToken) {
   const rows = document.createDocumentFragment();
   for (const tunnel of tunnels) {
     const row = document.createElement('tr');
-    const domain = `${tunnel.domain}.${baseDomain}`;
-    cell(row, domain, 'mono domain');
+    const address = document.createElement('div');
+    address.className = 'tunnel-url';
+    const url = document.createElement('code');
+    url.textContent = tunnel.url;
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'button button-icon';
+    copy.title = 'Copy URL';
+    copy.setAttribute('aria-label', `Copy URL for ${tunnel.domain}`);
+    copy.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>';
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(tunnel.url);
+        showToast('Tunnel URL copied');
+      } catch {
+        window.getSelection()?.selectAllChildren(url);
+        showToast('Copy the selected URL manually');
+      }
+    });
+    address.append(url, copy);
+    cell(row, address, 'domain');
     cell(row, tunnel.remote, 'mono');
     cell(row, formatTime(tunnel.connected_at));
     rows.append(row);
   }
-  document.getElementById(bodyId).replaceChildren(rows);
+  setTableRows(document.getElementById(bodyId), rows);
   const empty = document.getElementById(emptyId);
-  empty.textContent = 'No clients are connected to the relay.';
+  empty.textContent = 'No clients connected. ';
+  if (needsToken) {
+    const link = document.createElement('a');
+    link.href = '#access';
+    link.textContent = 'Create a client token';
+    empty.append(link, ' to connect your first tunnel.');
+  } else {
+    const command = document.createElement('code');
+    command.textContent = 'tunnl --port 3001';
+    empty.append('On a configured client, run ', command, ' with your local app’s port.');
+  }
   empty.hidden = tunnels.length > 0;
 }
 
@@ -191,8 +238,14 @@ function renderStatus(data) {
   text('resource-disk', system.disk_total_bytes ? `${formatBytes(system.disk_free_bytes)} / ${formatBytes(system.disk_total_bytes)}` : 'Unavailable');
   text('resource-connections', formatNumber(data.total_connections));
   renderCertificate(data.certificate);
-  renderTunnels(data.tunnels.slice(0, 5), data.base_domain, 'overview-tunnels', 'overview-tunnels-empty');
-  renderTunnels(data.tunnels, data.base_domain, 'tunnel-rows', 'tunnels-empty');
+  // Preserve focus and text selections across status polls.
+  const needsToken = !data.managed_tokens && !data.bootstrap_tokens;
+  const fingerprint = JSON.stringify([needsToken, data.tunnels]);
+  if (fingerprint !== tunnelSnapshot) {
+    renderTunnels(data.tunnels.slice(0, 5), 'overview-tunnels', 'overview-tunnels-empty', needsToken);
+    renderTunnels(data.tunnels, 'tunnel-rows', 'tunnels-empty', needsToken);
+    tunnelSnapshot = fingerprint;
+  }
 }
 
 function renderCertificate(cert) {
@@ -251,7 +304,7 @@ function renderTelemetry() {
     return;
   }
   const last = summary?.samples.at(-1);
-  text('sample-count', summary ? `${summary.samples.length} samples · ${metrics.sample_interval_seconds}s interval · ${formatDuration(Math.round(summary.seconds))} of data` : 'Waiting for telemetry');
+  text('sample-count', ready ? `${summary.samples.length} samples · ${metrics.sample_interval_seconds}s interval · ${formatDuration(Math.round(summary.seconds))} of data` : 'Waiting for the first sampling interval');
   text('traffic-average', ready ? formatNumber(summary.average) : '—');
   text('traffic-peak', ready ? formatNumber(summary.peakRequests) : '—');
   text('traffic-failures', failureRate || '—');
@@ -360,9 +413,9 @@ async function loadTokens() {
     cell(row, revoke);
     rows.append(row);
   }
-  $('#token-rows').replaceChildren(rows);
+  setTableRows($('#token-rows'), rows);
   text('access-managed', formatNumber(tokens.length));
-  text('tokens-empty', 'No managed client tokens.');
+  text('tokens-empty', 'No managed tokens yet. Enter a device or project name above to create one.');
   $('#tokens-empty').hidden = tokens.length > 0;
 }
 
@@ -383,7 +436,8 @@ async function loadReservations(prefix = reservationPrefix) {
     throw error;
   }
   if (!isCurrent()) return;
-  const emptyMessage = 'No matching reservations.';
+  const emptyMessage = prefix ? 'No matching reservations.' :
+    'No reserved domains yet. On a configured client, run tunnl --port 3001 --domain demo to reserve a name. Replace 3001 with your app’s port.';
   if (empty.textContent !== emptyMessage) empty.textContent = emptyMessage;
   empty.hidden = reservations.length > 0;
   const fingerprint = JSON.stringify(reservations);
@@ -418,7 +472,7 @@ async function loadReservations(prefix = reservationPrefix) {
     cell(row, release);
     rows.append(row);
   }
-  tableBody.replaceChildren(rows);
+  setTableRows(tableBody, rows);
 }
 
 function dnsValues() {
@@ -508,7 +562,7 @@ function renderDNSPlan(plan) {
     cell(row, change.proxied ? 'Proxied' : 'DNS only');
     rows.append(row);
   }
-  $('#dns-plan-rows').replaceChildren(rows);
+  setTableRows($('#dns-plan-rows'), rows);
   text('dns-plan-zone', savedDNS.zone);
   $('#dns-plan').hidden = false;
 }
@@ -521,7 +575,9 @@ $('#token-form').addEventListener('submit', async (event) => {
   try {
     const token = await api('/api/v1/tokens', { method: 'POST', body: JSON.stringify({ label: label.value }) });
     label.value = '';
+    tokenCopyRequest++;
     text('created-secret', token.secret);
+    text('copy-feedback', '');
     $('#secret-dialog').showModal();
     await loadTokens();
   } catch (error) {
@@ -532,19 +588,44 @@ $('#token-form').addEventListener('submit', async (event) => {
 });
 
 $('#copy-secret').addEventListener('click', async () => {
+  const request = ++tokenCopyRequest;
+  text('copy-feedback', '');
+  let message;
   try {
     await navigator.clipboard.writeText($('#created-secret').textContent);
-    showToast('Token copied');
+    message = 'Token copied';
   } catch {
-    showToast('Select the token and copy it manually');
+    message = 'Select the token and copy it manually';
   }
+  if (request === tokenCopyRequest && $('#secret-dialog').open) text('copy-feedback', message);
 });
-$('#secret-dialog').addEventListener('close', () => text('created-secret', ''));
+$('#secret-dialog').addEventListener('close', () => {
+  if (!$('#secret-dialog').open) text('created-secret', '');
+});
+
+function filterReservations(prefix) {
+  if (prefix !== reservationPrefix) {
+    reservationPrefix = prefix;
+    reservationSnapshot = undefined;
+    offlineReleaseButtons.clear();
+    $('#reservation-rows').replaceChildren();
+    text('reservations-empty', 'Loading reservations…');
+    $('#reservations-empty').hidden = false;
+    $('#reservation-filter').hidden = !prefix;
+    text('reservation-query', prefix ? `Domains starting with “${prefix}”` : '');
+  }
+  loadReservations().catch((error) => showToast(error.message));
+}
 
 $('#reservation-form').addEventListener('submit', (event) => {
   event.preventDefault();
-  reservationPrefix = $('#reservation-prefix').value.trim();
-  loadReservations().catch((error) => showToast(error.message));
+  filterReservations($('#reservation-prefix').value.trim());
+});
+
+$('#clear-reservations').addEventListener('click', () => {
+  $('#reservation-prefix').value = '';
+  $('#reservation-prefix').focus();
+  filterReservations('');
 });
 
 $('#dns-form').addEventListener('submit', async (event) => {

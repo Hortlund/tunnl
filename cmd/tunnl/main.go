@@ -63,6 +63,9 @@ func run() error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
+	if flags.NArg() != 0 {
+		return errors.New("unexpected argument to tunnl. Use --port PORT or --to URL, or run tunnl --help")
+	}
 	if *showVersion {
 		fmt.Printf("tunnl %s (%s, %s)\n", version.Version, version.Commit, version.Date)
 		return nil
@@ -72,6 +75,9 @@ func run() error {
 		return err
 	}
 	explicit := explicitFlags(flags)
+	if explicit["port"] && explicit["to"] {
+		return errors.New("--port and --to cannot be used together")
+	}
 	config, err := relay.config(settings, explicit)
 	if err != nil {
 		return err
