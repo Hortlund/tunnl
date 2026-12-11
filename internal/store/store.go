@@ -39,6 +39,43 @@ type Reservation struct {
 }
 
 func Open(path string) (*Store, error) {
+	db, err := openDB(path)
+	if err != nil {
+		return nil, err
+	}
+	ctx := context.Background()
+	if err := migrate(ctx, db, schemaMigrations, func(conn *sql.Conn) error {
+		_, err := conn.ExecContext(ctx, "COMMIT")
+		return err
+	}); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate sqlite: %w", err)
+	}
+	return &Store{db: db}, nil
+}
+
+// Check verifies the pending migrations and counts managed tokens without saving schema changes.
+func Check(path string) (int, error) {
+	db, err := openDB(path)
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	ctx := context.Background()
+	var count int
+	if err := migrate(ctx, db, schemaMigrations, func(conn *sql.Conn) error {
+		if err := conn.QueryRowContext(ctx, countClientTokensQuery).Scan(&count); err != nil {
+			return fmt.Errorf("count client tokens: %w", err)
+		}
+		_, err := conn.ExecContext(ctx, "ROLLBACK")
+		return err
+	}); err != nil {
+		return 0, fmt.Errorf("check sqlite schema: %w", err)
+	}
+	return count, nil
+}
+
+func openDB(path string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return nil, fmt.Errorf("create database directory: %w", err)
 	}
@@ -48,9 +85,10 @@ func Open(path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	for _, pragma := range []string{
+		"PRAGMA busy_timeout=5000",
+		// Check must also exercise WAL startup, even when no migration writes are pending.
 		"PRAGMA journal_mode=WAL",
 		"PRAGMA synchronous=FULL",
-		"PRAGMA busy_timeout=5000",
 		"PRAGMA foreign_keys=ON",
 	} {
 		if _, err := db.Exec(pragma); err != nil {
@@ -58,7 +96,11 @@ func Open(path string) (*Store, error) {
 			return nil, fmt.Errorf("configure sqlite: %w", err)
 		}
 	}
-	if _, err := db.Exec(`
+	return db, nil
+}
+
+// Append new migrations in order. Migration 1 adopts existing unversioned databases.
+var schemaMigrations = []string{`
 		CREATE TABLE IF NOT EXISTS domain_reservations (
 			domain TEXT PRIMARY KEY,
 			token_hash TEXT NOT NULL,
@@ -82,11 +124,37 @@ func Open(path string) (*Store, error) {
 			target TEXT NOT NULL,
 			updated_at INTEGER NOT NULL
 		);
-	`); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("migrate sqlite: %w", err)
+`}
+
+func migrate(ctx context.Context, db *sql.DB, migrations []string, finish func(*sql.Conn) error) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
 	}
-	return &Store{db: db}, nil
+	defer conn.Close()
+	// Serialize schema changes even if two processes open the database concurrently.
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	var current int
+	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
+		return err
+	}
+	if current < 0 || current > len(migrations) {
+		return fmt.Errorf("database schema version %d is unsupported by this release (expected 0–%d)", current, len(migrations))
+	}
+	for index := current; index < len(migrations); index++ {
+		if _, err := conn.ExecContext(ctx, migrations[index]); err != nil {
+			return fmt.Errorf("apply schema version %d: %w", index+1, err)
+		}
+	}
+	if current != len(migrations) {
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", len(migrations))); err != nil {
+			return err
+		}
+	}
+	return finish(conn)
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -213,9 +281,11 @@ func (s *Store) ClientTokenHash(ctx context.Context, id string) (string, error) 
 	return tokenHash, err
 }
 
+const countClientTokensQuery = "SELECT COUNT(*) FROM client_tokens"
+
 func (s *Store) CountClientTokens(ctx context.Context) (int, error) {
 	var count int
-	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM client_tokens").Scan(&count)
+	err := s.db.QueryRowContext(ctx, countClientTokensQuery).Scan(&count)
 	return count, err
 }
 

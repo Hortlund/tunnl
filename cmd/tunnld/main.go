@@ -16,7 +16,6 @@ import (
 
 	"github.com/Hortlund/tunnl/internal/admin"
 	"github.com/Hortlund/tunnl/internal/server"
-	"github.com/Hortlund/tunnl/internal/tlsutil"
 	"github.com/Hortlund/tunnl/internal/version"
 )
 
@@ -73,7 +72,7 @@ func run() error {
 	publicPort := flags.Int("public-port", 8443, "HTTPS port included in generated URLs")
 	trustProxyHeaders := flags.Bool("trust-proxy-headers", false, "trust forwarding headers from the ingress proxy")
 	heartbeatTimeout := flags.Duration("heartbeat-timeout", 40*time.Second, "maximum time between client heartbeats")
-	checkConfig := flags.Bool("check-config", false, "validate configuration and local storage without starting listeners or contacting ACME")
+	checkConfig := flags.Bool("check-config", false, "validate configuration and storage without committing migrations, starting listeners, or contacting ACME")
 	showVersion := flags.Bool("version", false, "print version information")
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		return err
@@ -97,7 +96,7 @@ func run() error {
 		tokens = append(tokens, *authToken)
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	service, err := server.New(server.Config{
+	config := server.Config{
 		HTTPAddr:           *httpAddr,
 		HTTPSAddr:          *httpsAddr,
 		QUICAddr:           *quicAddr,
@@ -121,20 +120,19 @@ func run() error {
 		AdminProxyCIDRs:    trustedProxies,
 		CloudflareAPIToken: *cloudflareAPIToken,
 		Logger:             logger,
-	})
-	if err != nil {
-		return err
 	}
-	defer service.Close()
 	if *checkConfig {
-		if *acmeEnabled {
-			if err := tlsutil.CheckACMEStorage(*acmeStorage); err != nil {
-				return err
-			}
+		if err := server.CheckConfig(config); err != nil {
+			return err
 		}
 		fmt.Println("tunnld configuration and database are ready")
 		return nil
 	}
+	service, err := server.New(config)
+	if err != nil {
+		return err
+	}
+	defer service.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return service.Run(ctx)

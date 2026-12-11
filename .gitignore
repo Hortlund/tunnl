@@ -13,3 +13,5 @@ __pycache__/
 /deploy/.env.*
 !/deploy/.env.example
 /deploy/certs/
+/deploy/backups/
+/deploy/.update.*/

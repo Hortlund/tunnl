@@ -17,6 +17,16 @@ On Windows, extract the client ZIP into a directory on your PATH. With a release
 
 For a release without saved settings, download the client for your platform and set `TUNNL_TOKEN` in your shell. Pass your relay address each time you connect, as in `tunnl --server relay.example.com:443 --port 3001`. [GitHub Releases](https://github.com/Hortlund/tunnl/releases)
 
+## Update the CLI
+
+```bash
+tunnl update
+```
+
+The command downloads the latest stable release for your platform, verifies its checksum, and replaces the binary in its current location. Saved settings, profiles, and tokens are kept. Use `tunnl update --version vX.Y.Z` to select a published version, including a release candidate such as `vX.Y.Z-rc.N`. If your installation directory requires administrator access, run the installed binary with the permissions needed to write to that directory. For example, use `sudo /usr/local/bin/tunnl update` for a root-owned Unix installation. On Windows, the updater leaves the previous executable next to the installed one as `tunnl.exe.previous`.
+
+For an older client without the `update` command, run the Unix installer again without `--server` or `--port`, or replace `tunnl.exe` from the release ZIP on Windows. Then use `tunnl update` for subsequent releases. [GitHub Releases](https://github.com/Hortlund/tunnl/releases)
+
 ## Use the client
 
 These examples use the relay and client token saved by `tunnl configure`.
