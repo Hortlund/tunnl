@@ -60,9 +60,6 @@ func updateCommand(args []string) error {
 		return err
 	}
 	if err := updateExecutable(ctx, client, executable, *tag); err != nil {
-		if errors.Is(err, os.ErrPermission) {
-			return fmt.Errorf("update client: %w (run the update with permission to write to the installation directory)", err)
-		}
 		return fmt.Errorf("update client: %w", err)
 	}
 	return nil
@@ -73,13 +70,7 @@ func updateExecutable(ctx context.Context, client *http.Client, path, requestedT
 	if err != nil {
 		return err
 	}
-	// Serialize release selection too. A concurrent update can change the installed
-	// version while the latest release request is in flight.
-	lock := executable + ".update-lock"
-	if err := os.Mkdir(lock, 0o700); err != nil {
-		return fmt.Errorf("lock %s: %w (if no update is running, remove the abandoned lock directory)", lock, err)
-	}
-	defer os.Remove(lock)
+	// Checking for an update must work even in a read-only installation.
 	installed, err := os.Stat(executable)
 	if err != nil {
 		return err
@@ -92,6 +83,10 @@ func updateExecutable(ctx context.Context, client *http.Client, path, requestedT
 			return err
 		}
 	}
+	// The running version may be stale if another updater finished during lookup.
+	if err := checkInstalledClient(executable, installed); err != nil {
+		return err
+	}
 	installedTag := "v" + strings.TrimPrefix(version.Version, "v")
 	if installTag == installedTag {
 		fmt.Printf("tunnl %s is already installed.\n", installTag)
@@ -100,6 +95,25 @@ func updateExecutable(ctx context.Context, client *http.Client, path, requestedT
 	if requestedTag == "" && newerVersionCore(installedTag, installTag) {
 		fmt.Printf("tunnl %s is newer than the latest stable release %s.\n", installedTag, installTag)
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	lock := executable + ".update-lock"
+	if err := os.Mkdir(lock, 0o700); err != nil {
+		switch {
+		case errors.Is(err, os.ErrExist):
+			return fmt.Errorf("lock %s: %w (if no update is running, remove the abandoned lock directory)", lock, err)
+		case errors.Is(err, os.ErrPermission):
+			return retryProtectedUpdate(executable, installed, requestedTag, installTag)
+		default:
+			return fmt.Errorf("lock %s: %w", lock, err)
+		}
+	}
+	defer os.Remove(lock)
+	// Recheck under the lock before downloading a replacement.
+	if err := checkInstalledClient(executable, installed); err != nil {
+		return err
 	}
 	if err := replaceExecutable(ctx, client, executable, installed, installTag); err != nil {
 		return err
@@ -145,6 +159,18 @@ func newerVersionCore(installed, candidate string) bool {
 	return false
 }
 
+func checkInstalledClient(executable string, installed os.FileInfo) error {
+	current, err := os.Stat(executable)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(installed, current) || installed.Size() != current.Size() || !installed.ModTime().Equal(current.ModTime()) ||
+		installed.Mode() != current.Mode() || !sameExecutableOwner(installed, current) {
+		return errors.New("installed client changed during the update; rerun the update")
+	}
+	return nil
+}
+
 func replaceExecutable(ctx context.Context, client *http.Client, executable string, installed os.FileInfo, tag string) error {
 	staged, err := os.CreateTemp(filepath.Dir(executable), ".tunnl-update-*")
 	if err != nil {
@@ -181,13 +207,8 @@ func replaceExecutable(ctx context.Context, client *http.Client, executable stri
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	current, err := os.Stat(executable)
-	if err != nil {
+	if err := checkInstalledClient(executable, installed); err != nil {
 		return err
-	}
-	if !os.SameFile(installed, current) || installed.Size() != current.Size() || !installed.ModTime().Equal(current.ModTime()) ||
-		installed.Mode() != current.Mode() || !sameExecutableOwner(installed, current) {
-		return errors.New("installed client changed during the download; rerun the update")
 	}
 	if !windows {
 		return os.Rename(staged.Name(), executable)

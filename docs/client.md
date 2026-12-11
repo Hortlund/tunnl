@@ -19,7 +19,7 @@ For a release without saved settings, download the client for your platform and 
 
 ## Update the CLI
 
-**Check `tunnl --version` first.** On v0.1.0, running `tunnl update` can start your saved tunnel because that version ignores unknown commands. Once v0.2.0 is available, [reinstall once](releases.md#upgrading-from-v010) without changing your settings.
+**Check `tunnl --version` first.** On v0.1.0, running `tunnl update` can start your saved tunnel because that version ignores unknown commands. [Reinstall once](releases.md#upgrading-from-v010) to keep your settings.
 
 From v0.2.0 onward, run the following command to update.
 
@@ -27,7 +27,13 @@ From v0.2.0 onward, run the following command to update.
 tunnl update
 ```
 
-The command downloads the latest stable release for your platform, verifies its checksum, and replaces the binary in its current location. Saved settings, profiles, and tokens are kept. Use `tunnl update --version vX.Y.Z` to select a published version, including a release candidate such as `vX.Y.Z-rc.N`. If your installation directory requires administrator access, run the installed binary with the permissions needed to write to that directory. For example, use `sudo /usr/local/bin/tunnl update` for a root-owned Unix installation. On Windows, the updater leaves the previous executable next to the installed one as `tunnl.exe.previous`.
+The command checks the latest stable release for your platform. If an upgrade is available, it verifies the download against the published checksum and replaces the binary in its current location. Saved settings, profiles, and tokens are kept. Use `tunnl update --version vX.Y.Z` to select a published version, including a release candidate such as `vX.Y.Z-rc.N`.
+
+**Upgrading from v0.2.0 on macOS or Linux.** If the client is installed in a root-owned `/usr/local/bin`, use `sudo /usr/local/bin/tunnl update` once after v0.2.1 is published. The v0.2.0 updater needs write access even to check the latest release.
+
+**From v0.2.1 onward**, run `tunnl update` as your normal user. Checking the version requires no write access. For the standard root-owned installation at `/usr/local/bin/tunnl`, the updater runs `sudo` only when a replacement needs administrator access and standard input, output, and error are all connected to terminals. If any stream is redirected, the updater prints the command to run and exits with an error when administrator access is required.
+
+For custom locations, run the updater with permission to write to the installation directory. On Windows, use an elevated terminal if required. The Windows updater keeps the previous executable as `tunnl.exe.previous`.
 
 ## Use the client
 

@@ -14,7 +14,47 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/Hortlund/tunnl/internal/version"
 )
+
+func TestInteractiveUpdateRequiresAllStreamsOnTerminal(t *testing.T) {
+	if !interactiveUpdate(func(int) bool { return true }) {
+		t.Fatal("expected an interactive update with all streams on a terminal")
+	}
+	for _, redirected := range []*os.File{os.Stdin, os.Stdout, os.Stderr} {
+		if interactiveUpdate(func(fd int) bool { return fd != int(redirected.Fd()) }) {
+			t.Errorf("automatic sudo allowed with %s redirected", redirected.Name())
+		}
+	}
+}
+
+func TestUpdateReadOnlyInstallation(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write to a read-only directory")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tunnl")
+	if err := os.WriteFile(path, []byte("installed"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	previous := version.Version
+	t.Cleanup(func() { version.Version = previous })
+	client := &http.Client{Transport: updateTransport(latestReleaseResponse)}
+	version.Version = "0.2.1"
+	if err := updateExecutable(t.Context(), client, path, ""); err != nil {
+		t.Fatalf("checking the current release required write access: %v", err)
+	}
+	version.Version = "0.2.0"
+	err := updateExecutable(t.Context(), client, path, "")
+	if err == nil || !strings.Contains(err.Error(), "requires write access") || strings.Contains(err.Error(), "abandoned") {
+		t.Fatalf("expected permission guidance for a custom installation, got %v", err)
+	}
+}
 
 func TestUpdateRejectsMetadataChangesDuringDownload(t *testing.T) {
 	for _, change := range []string{"mode", "owner"} {
