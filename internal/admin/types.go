@@ -13,6 +13,7 @@ type Status struct {
 	StartedAt        time.Time         `json:"started_at"`
 	UptimeSeconds    int64             `json:"uptime_seconds"`
 	BaseDomain       string            `json:"base_domain"`
+	PublicPort       int               `json:"public_port"`
 	ActiveTunnels    int               `json:"active_tunnels"`
 	Reservations     int               `json:"reservations"`
 	ManagedTokens    int               `json:"managed_tokens"`

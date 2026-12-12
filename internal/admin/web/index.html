@@ -83,6 +83,11 @@
           </div>
         </div>
 
+        <aside class="card setup-banner" id="setup-banner" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>
+          <div><strong>Connect your first tunnel</strong><p class="muted">Configure the CLI, create a client token and check your local app.</p></div>
+          <a class="button button-primary" href="#access">Set up a client <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        </aside>
         <div class="metric-grid" aria-label="Relay metrics">
           <article class="card kpi"><span class="kpi-label">Active tunnels</span><span class="kpi-icon"><svg class="icon" aria-hidden="true"><use href="#i-nodes"/></svg></span><strong id="metric-active">—</strong><span class="muted" id="metric-reservations">Reserved domains</span></article>
           <article class="card kpi"><span class="kpi-label">Completed requests</span><span class="kpi-icon"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg></span><strong id="metric-requests">—</strong><span class="muted" id="metric-request-detail">Over window</span></article>
@@ -231,20 +236,43 @@
           <article class="card kpi"><span class="kpi-label">Managed tokens</span><span class="kpi-icon"><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg></span><strong id="access-managed">—</strong><span class="muted">Issued through the dashboard or CLI</span></article>
           <article class="card kpi"><span class="kpi-label">Bootstrap tokens</span><span class="kpi-icon"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg></span><strong id="access-bootstrap">—</strong><span class="muted">Set in the relay configuration</span></article>
         </div>
+        <section class="card settings-card client-setup" aria-labelledby="setup-title">
+          <div class="card-heading"><h2 id="setup-title">Connect a client</h2><a href="#tunnels" class="text-action"><span id="setup-active">View tunnels</span><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a></div>
+          <ol class="setup-steps">
+            <li>
+              <strong>Configure the CLI</strong>
+              <p>Run <code>tunnl --version</code> first. Diagnostics require <strong>v0.3.0 or newer</strong>. If you have v0.1.0, install the new client manually. Unknown commands on that version can make your saved app public.</p>
+              <p>Check the public UDP address and your app’s port. Run this command on the client and leave the token prompt open.</p>
+              <div class="setup-fields">
+                <label>Relay host and UDP port<input id="setup-relay" autocomplete="off" spellcheck="false" placeholder="relay.example.com:443"></label>
+                <label>Local app port<input id="setup-port" inputmode="numeric" value="3001"></label>
+              </div>
+              <div class="setup-command"><code id="configure-command" tabindex="-1">Waiting for relay settings…</code><button type="button" class="button button-outline" id="copy-command" disabled><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>Copy command</button></div>
+              <p id="setup-trust" class="notice" hidden>This relay uses a development or staging certificate. Set <code>TUNNL_CA_CERT</code> on the client to a trusted PEM bundle before connecting.</p>
+            </li>
+            <li>
+              <strong>Enter a client token</strong>
+              <p>Paste an existing client token at the prompt or create one for this device. The command keeps tokens out of shell history.</p>
+              <form id="token-form" class="inline-form">
+                <label class="sr-only" for="token-label">Token label</label><input id="token-label" maxlength="80" placeholder="Token label, e.g. dev-laptop" required>
+                <button type="submit" class="button button-primary">Create token</button>
+              </form>
+            </li>
+            <li>
+              <strong>Check and share</strong>
+              <p>Start your app. Run <code>tunnl doctor --domain=</code> to check connectivity, then <code>tunnl http --domain=</code> to share a temporary URL. Open the HTTPS link to verify your app.</p>
+              <p class="setup-privacy">Anyone with the URL can visit until the tunnel disconnects.</p>
+            </li>
+          </ol>
+        </section>
         <section class="card table-card" aria-labelledby="tokens-title">
-          <div class="card-heading">
-            <h2 id="tokens-title">Client tokens</h2>
-            <form id="token-form" class="inline-form">
-              <label class="sr-only" for="token-label">Token label</label><input id="token-label" maxlength="80" placeholder="Token label" required>
-              <button type="submit" class="button button-primary">Create token</button>
-            </form>
-          </div>
+          <div class="card-heading"><h2 id="tokens-title">Client tokens</h2></div>
           <div class="table-wrap">
             <table><thead><tr><th scope="col">Label</th><th scope="col">Prefix</th><th scope="col">Created</th><th scope="col">Last used</th><th scope="col">Actions</th></tr></thead><tbody id="token-rows"></tbody></table>
             <p id="tokens-empty" class="empty">Loading tokens…</p>
           </div>
           <p id="tokens-error" class="notice notice-error" role="status" hidden></p>
-          <p class="table-note">Copy a new token when it appears. Revoking a token disconnects its active tunnels.</p>
+          <p class="table-note">Revoking a token disconnects its active tunnels.</p>
         </section>
       </section>
 
@@ -296,7 +324,7 @@
   <dialog id="secret-dialog" aria-labelledby="secret-title">
     <form method="dialog" class="dialog-content">
       <div class="card-heading"><h2 id="secret-title">Client token created</h2><button class="button button-icon" value="close" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
-      <p class="muted">Copy this token now. It cannot be retrieved after you close this window.</p>
+      <p class="muted">Paste this token into the client’s configuration prompt. Save it securely before closing this window. You cannot retrieve it later.</p>
       <div class="secret-line"><code id="created-secret"></code><button type="button" class="button button-outline" id="copy-secret">Copy token</button></div>
       <div class="dialog-actions"><span class="muted" role="status" id="copy-feedback"></span><button class="button button-primary" value="done">Done</button></div>
     </form>

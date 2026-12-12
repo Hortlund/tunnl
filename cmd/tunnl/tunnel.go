@@ -24,14 +24,18 @@ type relayFlags struct {
 	responseHeaderTimeout      time.Duration
 }
 
-func (r *relayFlags) bind(flags *flag.FlagSet) {
+func (r *relayFlags) bindConnection(flags *flag.FlagSet) {
 	flags.StringVar(&r.server, "server", envOr("TUNNL_SERVER", defaultRelay), "tunnl relay address")
 	flags.StringVar(&r.token, "token", "", "authentication token (or TUNNL_TOKEN)")
-	flags.BoolVar(&r.insecure, "insecure", false, "allow an untrusted relay certificate (development only)")
 	flags.StringVar(&r.caFile, "ca-cert", os.Getenv("TUNNL_CA_CERT"), "PEM file containing trusted relay CA certificates for staging or private PKI")
+	flags.DurationVar(&r.responseHeaderTimeout, "response-header-timeout", envDuration("TUNNL_RESPONSE_HEADER_TIMEOUT", 0), "maximum wait for local response headers (0 disables)")
+}
+
+func (r *relayFlags) bind(flags *flag.FlagSet) {
+	r.bindConnection(flags)
+	flags.BoolVar(&r.insecure, "insecure", false, "allow an untrusted relay certificate (development only)")
 	flags.BoolVar(&r.noState, "no-state", false, "skip remembering names assigned by older relays")
 	flags.BoolVar(&r.verbose, "verbose", false, "log HTTP methods, paths (without queries), status, time to response headers (including upload delays) and retry details")
-	flags.DurationVar(&r.responseHeaderTimeout, "response-header-timeout", envDuration("TUNNL_RESPONSE_HEADER_TIMEOUT", 0), "maximum wait for local response headers (0 disables)")
 }
 
 type tunnelConfig struct {
@@ -39,26 +43,39 @@ type tunnelConfig struct {
 	readyLogger *slog.Logger
 }
 
-func (r relayFlags) config(saved settings, explicit map[string]bool, tunnels int) (tunnelConfig, func(), error) {
+func (r relayFlags) effective(saved settings, explicit map[string]bool) relayFlags {
 	if !explicit["server"] && saved.Server != "" {
 		r.server = envOr("TUNNL_SERVER", saved.Server)
 	}
 	if !explicit["token"] {
 		r.token = envOr("TUNNL_TOKEN", saved.tokenForRelay(r.server))
 	}
+	return r
+}
+
+func (r relayFlags) roots() (*x509.CertPool, error) {
 	var roots *x509.CertPool
 	if r.caFile != "" {
 		if r.insecure {
-			return tunnelConfig{}, nil, errors.New("--ca-cert and --insecure cannot be used together")
+			return nil, errors.New("--ca-cert and --insecure cannot be used together")
 		}
 		bundle, err := os.ReadFile(r.caFile)
 		if err != nil {
-			return tunnelConfig{}, nil, fmt.Errorf("read relay CA certificates: %w", err)
+			return nil, fmt.Errorf("read relay CA certificates: %w", err)
 		}
 		roots = x509.NewCertPool()
 		if !roots.AppendCertsFromPEM(bundle) {
-			return tunnelConfig{}, nil, errors.New("relay CA file contains no valid PEM certificates")
+			return nil, errors.New("relay CA file contains no valid PEM certificates")
 		}
+	}
+	return roots, nil
+}
+
+func (r relayFlags) config(saved settings, explicit map[string]bool, tunnels int) (tunnelConfig, func(), error) {
+	r = r.effective(saved, explicit)
+	roots, err := r.roots()
+	if err != nil {
+		return tunnelConfig{}, nil, err
 	}
 	if r.token == "" {
 		return tunnelConfig{}, nil, fmt.Errorf("a client token is required for %s; run tunnl configure, set TUNNL_TOKEN, or use --token", r.server)
@@ -130,7 +147,7 @@ func prepareTunnel(config tunnelConfig, label string) (func(context.Context) err
 			if lastURL != "" {
 				status = "Reconnecting"
 			}
-			config.Logger.WarnContext(ctx, status)
+			config.Logger.WarnContext(ctx, status, "next", "Run tunnl doctor with the same relay settings to check DNS, TLS and UDP.")
 			reportedOutage = true
 		})
 		notice = pending
@@ -145,7 +162,11 @@ func prepareTunnel(config tunnelConfig, label string) (func(context.Context) err
 			status = "Reconnected"
 		}
 		if lastURL != welcome.URL {
-			readyLogger.Log(context.Background(), levelReady, status, "public", welcome.URL, "target", client.DisplayTarget(config.Target.Redacted()))
+			fields := []any{"public", welcome.URL, "target", client.DisplayTarget(config.Target.Redacted())}
+			if welcome.Temporary {
+				fields = append(fields, "access", "Anyone with the URL can visit until this tunnel disconnects.")
+			}
+			readyLogger.Log(context.Background(), levelReady, status, fields...)
 		} else if reportedOutage {
 			config.Logger.Log(context.Background(), levelReady, status)
 		}
@@ -173,7 +194,10 @@ func prepareTunnel(config tunnelConfig, label string) (func(context.Context) err
 			if ctx.Err() != nil || err == nil {
 				return nil
 			}
-			if errors.Is(err, client.ErrRejected) || errors.Is(err, client.ErrReplaced) {
+			if errors.Is(err, client.ErrRejected) {
+				return fmt.Errorf("%w\nCheck the client token for this relay and whether the requested name is available.", err)
+			}
+			if errors.Is(err, client.ErrReplaced) {
 				return err
 			}
 			if !connectedAt.IsZero() && time.Since(connectedAt) >= stablePeriod {

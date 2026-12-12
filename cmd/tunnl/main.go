@@ -40,6 +40,10 @@ func run() error {
 			args = args[1:]
 		case "configure":
 			return configure(args[1:])
+		case "doctor":
+			ctx, stop := contextForTunnel()
+			defer stop()
+			return runDoctor(ctx, args[1:], os.Stdout)
 		case "names":
 			return suggestNames(args[1:])
 		case "profile":
@@ -51,7 +55,7 @@ func run() error {
 	flags := flag.NewFlagSet("tunnl", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "Usage: tunnl [http] [flags] | tunnl configure [flags] | tunnl names [--count N] | tunnl profile <command> | tunnl update [--version TAG]")
+		fmt.Fprintln(flags.Output(), "Usage: tunnl [http] [flags] | tunnl configure [flags] | tunnl doctor [flags] | tunnl names [--count N] | tunnl profile <command> | tunnl update [--version TAG]")
 		flags.PrintDefaults()
 	}
 	port := flags.Int("port", 0, "local HTTP port to expose")
@@ -84,13 +88,10 @@ func run() error {
 		return err
 	}
 	defer stopLogging()
-	if !explicit["port"] && !explicit["to"] {
-		*port, *targetValue = settings.Port, settings.Target
-	}
 	if !explicit["domain"] {
 		*domain = settings.Domain
 	}
-	config.Target, err = targetURL(*port, *targetValue)
+	config.Target, err = effectiveTarget(settings, explicit, *port, *targetValue)
 	if err != nil {
 		return err
 	}
@@ -112,6 +113,13 @@ func runSingleTunnel(ctx context.Context, config tunnelConfig) error {
 		return reportedError{err}
 	}
 	return nil
+}
+
+func effectiveTarget(saved settings, explicit map[string]bool, port int, value string) (*url.URL, error) {
+	if !explicit["port"] && !explicit["to"] {
+		return targetURL(saved.Port, saved.Target)
+	}
+	return targetURL(port, value)
 }
 
 func targetURL(port int, value string) (*url.URL, error) {

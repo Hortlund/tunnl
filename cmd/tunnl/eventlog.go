@@ -92,6 +92,10 @@ func (h *eventHandler) Handle(_ context.Context, record slog.Record) error {
 			name = "Public"
 		case "target":
 			name = "Target"
+		case "access":
+			name = "Access"
+		case "next":
+			name = "Next"
 		case "error":
 			name = "Reason"
 			value, remaining, _ = strings.Cut(value, "\n")

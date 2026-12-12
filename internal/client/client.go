@@ -95,35 +95,72 @@ func New(config Config) (*Client, error) {
 	if config.Logger == nil {
 		config.Logger = slog.Default()
 	}
-	return &Client{
-		config: config,
-		transport: &http.Transport{
-			Proxy:                  nil,
-			DialContext:            (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-			TLSHandshakeTimeout:    10 * time.Second,
-			MaxResponseHeaderBytes: 1 << 20,
-			DisableCompression:     true,
-			MaxIdleConns:           100,
-			MaxIdleConnsPerHost:    100,
-			IdleConnTimeout:        90 * time.Second,
-			ResponseHeaderTimeout:  config.ResponseHeaderTimeout,
-		},
-	}, nil
+	return &Client{config: config, transport: localTransport(config.ResponseHeaderTimeout)}, nil
+}
+
+func localTransport(timeout time.Duration) *http.Transport {
+	return &http.Transport{
+		Proxy:                  nil,
+		DialContext:            (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout:    10 * time.Second,
+		MaxResponseHeaderBytes: 1 << 20,
+		DisableCompression:     true,
+		MaxIdleConns:           100,
+		MaxIdleConnsPerHost:    100,
+		IdleConnTimeout:        90 * time.Second,
+		ResponseHeaderTimeout:  timeout,
+	}
+}
+
+// ProbeTarget checks for an HTTP response without forwarding query credentials
+// or following redirects. A 404 or 405 still proves an app is listening.
+func ProbeTarget(ctx context.Context, target *url.URL, hostHeader string, responseHeaderTimeout time.Duration) error {
+	address := *target
+	address.RawQuery, address.ForceQuery = "", false
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, address.String(), nil)
+	if err != nil {
+		return err
+	}
+	if hostHeader != "" {
+		req.Host = hostHeader
+	}
+	// A broken app may send a body after HEAD. If the connection goes idle,
+	// net/http can log those bytes to stderr as an unsolicited response.
+	req.Close = true
+	transport := localTransport(responseHeaderTimeout)
+	defer transport.CloseIdleConnections()
+	res, err := transport.RoundTrip(req)
+	if err != nil {
+		return err
+	}
+	res.Body.Close()
+	return nil
+}
+
+func relayTLS(serverName string, roots *x509.CertPool) *tls.Config {
+	return &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		NextProtos: []string{protocol.ALPN},
+		ServerName: serverName,
+		RootCAs:    roots,
+	}
+}
+
+// ProbeRelay ends immediately after TLS negotiation. Opening a control stream
+// and sending Hello would register a tunnel and could replace an active client.
+func ProbeRelay(ctx context.Context, address, serverName string, roots *x509.CertPool) error {
+	conn, err := quic.DialAddr(ctx, address, relayTLS(serverName, roots), nil)
+	if err != nil {
+		return err
+	}
+	return conn.CloseWithError(0, "diagnostic complete")
 }
 
 func (c *Client) Run(ctx context.Context) error {
 	defer c.transport.CloseIdleConnections()
-	serverName := c.config.Server
-	if host, _, err := net.SplitHostPort(c.config.Server); err == nil {
-		serverName = host
-	}
-	tlsConfig := &tls.Config{
-		MinVersion:         tls.VersionTLS13,
-		NextProtos:         []string{protocol.ALPN},
-		ServerName:         serverName,
-		RootCAs:            c.config.RootCAs,
-		InsecureSkipVerify: c.config.InsecureSkipVerify, // Explicit development-only option.
-	}
+	serverName, _, _ := net.SplitHostPort(c.config.Server) // Validated by New.
+	tlsConfig := relayTLS(serverName, c.config.RootCAs)
+	tlsConfig.InsecureSkipVerify = c.config.InsecureSkipVerify // Explicit development-only option.
 	conn, err := quic.DialAddr(ctx, c.config.Server, tlsConfig, &quic.Config{
 		HandshakeIdleTimeout: 10 * time.Second,
 		MaxIdleTimeout:       protocol.QUICIdleTimeout,
@@ -329,7 +366,11 @@ func (c *Client) logLocalRequestFailure(ctx context.Context, err error) {
 			level = slog.LevelWarn
 		}
 	}
-	c.config.Logger.Log(ctx, level, "Local service request failed", "target", DisplayTarget(c.config.Target.Redacted()), "error", err)
+	fields := []any{"target", DisplayTarget(c.config.Target.Redacted()), "error", err}
+	if level == slog.LevelWarn {
+		fields = append(fields, "next", "Check the app is running and verify its port with tunnl doctor.")
+	}
+	c.config.Logger.Log(ctx, level, "Local service request failed", fields...)
 }
 
 type tunnelRequestBody struct {

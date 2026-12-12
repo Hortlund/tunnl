@@ -55,6 +55,7 @@ func (s *Server) Status(ctx context.Context) (admin.Status, error) {
 		StartedAt:        s.metrics.startedAt,
 		UptimeSeconds:    int64(time.Since(s.metrics.startedAt).Seconds()),
 		BaseDomain:       s.config.BaseDomain,
+		PublicPort:       s.config.PublicPort,
 		ActiveTunnels:    len(sessions),
 		Reservations:     reservations,
 		ManagedTokens:    managedTokens,

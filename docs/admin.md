@@ -28,6 +28,17 @@ export TUNNL_ADMIN_TOKEN="$(docker compose run --rm --no-deps tunnld generate-ad
 docker compose up -d
 ```
 
+## Connect a client
+
+In the v0.3.0 panel, choose **Set up a client** on an empty overview, or open **Access** at any time.
+
+Run `tunnl --version` on the client first. Diagnostics require v0.3.0 or newer. On v0.1.0, unknown commands can start the saved tunnel and expose your app. [Reinstall the client](releases.md#upgrading-from-v010) before continuing on that version.
+
+1. Confirm the relay hostname, public UDP port and local app port. The panel suggests `relay.<base-domain>` and the public HTTPS port because Compose publishes QUIC on the same number. Edit the address if your UDP mapping differs.
+2. Select **Copy command** and run it on the client. This saves the relay and app port as defaults. The copied command contains no token.
+3. Use an existing client token or enter a device label and select **Create token**. Paste the secret at the CLI prompt. Save it securely before closing the dialog.
+4. Start the app. Run [`tunnl doctor --domain=`](client.md#check-a-connection), then `tunnl http --domain=` to share a public temporary link even if a named domain was previously saved. Open the URL to confirm it works and check **Tunnels** for the active session. Disconnect to expire the link.
+
 ## Admin CLI
 
 Use the server CLI to run the same operations available in the panel.
