@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -71,6 +74,73 @@ func TestResponseHeaderTimeoutConfiguration(t *testing.T) {
 	if withTimeout.transport.ResponseHeaderTimeout != 2*time.Minute {
 		t.Fatalf("configured timeout = %s", withTimeout.transport.ResponseHeaderTimeout)
 	}
+}
+
+func TestForwardRequestLogging(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.RequestURI != "/private/items/a%2Fb?key=target-secret&token=public-secret" {
+			t.Errorf("forwarded request URI = %q", r.RequestURI)
+		}
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer target.Close()
+	base, err := url.Parse(target.URL + "/private?key=target-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	var level slog.LevelVar
+	logger := slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: &level}))
+	c, err := New(Config{Server: "relay.test:443", Token: "secret", Target: base, Logger: logger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.transport.CloseIdleConnections()
+	forward := func(ctx context.Context, wantError bool) {
+		t.Helper()
+		output.Reset()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/items/a%2Fb?token=public-secret", strings.NewReader("body-secret"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer header-secret")
+		res, err := c.forward(req)
+		if res != nil {
+			res.Body.Close()
+		}
+		if (err != nil) != wantError {
+			t.Fatalf("forward error = %v, wantError = %v", err, wantError)
+		}
+	}
+	check := func(status int, localFailure bool) {
+		t.Helper()
+		var event struct {
+			Request RequestLog `json:"request"`
+		}
+		if err := json.Unmarshal(output.Bytes(), &event); err != nil {
+			t.Fatalf("expected one request event, got %q: %v", output.String(), err)
+		}
+		got := event.Request
+		if got.Method != "POST" || got.Path != "/items/a%2Fb" || got.Status != status ||
+			got.LocalFailure != localFailure || got.Duration < 0 || strings.Contains(output.String(), "secret") {
+			t.Fatalf("unexpected request log: %s", output.String())
+		}
+	}
+
+	forward(t.Context(), false)
+	if output.Len() != 0 {
+		t.Fatalf("request logged without verbose mode: %s", output.String())
+	}
+	level.Set(slog.LevelDebug)
+	forward(t.Context(), false)
+	check(502, false)
+	target.Close()
+	forward(t.Context(), true)
+	check(502, true)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	forward(ctx, true)
+	check(0, false)
 }
 
 func TestLocalRequestWarningsAreRateLimited(t *testing.T) {
