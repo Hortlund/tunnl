@@ -11,11 +11,15 @@ Run the relay, `tunnld`, on a server with a domain you control. Run the `tunnl` 
 
 ## Get started
 
-Start your local app on port 3001. Replace `relay.example.com:443` with your relay address and use the client token saved for that relay or set `TUNNL_TOKEN` in your shell. This example shares the app at the `demo` subdomain of your relay.
+Run `tunnl --version` first. Diagnostics require v0.3.0 or newer. On v0.1.0, unknown commands can make your saved app public. [Reinstall the client](docs/releases.md#upgrading-from-v010) before continuing on that version.
+
+Start your local app on port 3001. In the relay admin panel, open **Access** to create a client token. Replace `relay.example.com:443` with your relay address and enter the token at the prompt.
 
 ```bash
-tunnl --server relay.example.com:443 --port 3001 --domain demo
+tunnl configure --server relay.example.com:443 --port 3001
 ```
+
+With the v0.3.0 development client, run [`tunnl doctor`](docs/client.md#check-a-connection) to check your setup before sharing. Run `tunnl http --domain=` when you're ready to make the app public. Open the printed HTTPS URL to verify it. The temporary link expires when you disconnect.
 
 [Install and configure the client](docs/client.md) · [Host your own relay](docs/production.md) · [Try it locally](docs/development.md#run-locally)
 
@@ -28,7 +32,7 @@ tunnl --server relay.example.com:443 --port 3001 --domain demo
 | [Admin panel and CLI](docs/admin.md) | Client tokens, reserved names, relay status, and Cloudflare DNS |
 | [Configuration reference](docs/configuration.md) | Environment variables and defaults |
 | [Development](docs/development.md) | Local setup and tests |
-| [Product roadmap](docs/roadmap.md) | v0.2.0 release checklist and priorities for the next three months |
+| [Product roadmap](docs/roadmap.md) | Release status, v0.3.0 diagnostics and upcoming milestones |
 | [Architecture](docs/architecture/0001-foundation.md) | Protocol and deployment decisions |
 | [Release guide](docs/releases.md) | Build and publish versioned binaries and server images |
 | [Security](SECURITY.md) | Protect a deployment and report vulnerabilities |

@@ -109,6 +109,11 @@ func configure(args []string) error {
 		return fmt.Errorf("save client settings: %w", err)
 	}
 	fmt.Println("Saved tunnl client configuration.")
+	if config.Port != 0 || config.Target != "" {
+		fmt.Println("Run tunnl doctor to check your app and relay before sharing.")
+	} else {
+		fmt.Println("Run tunnl doctor --port 3001 with your app's port before sharing.")
+	}
 	return nil
 }
 

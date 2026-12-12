@@ -60,6 +60,46 @@ Run `tunnl configure` again to update your defaults. The client stores settings 
 
 Use either `--port` or `--to` for one tunnel. The client hides target query strings in connection logs and `profile show`. It still forwards the full query and stores it in saved configurations and profiles.
 
+### Check a connection
+
+**Run `tunnl --version` first.** Diagnostics require v0.3.0 or newer. On v0.1.0, unknown commands can make your saved app public. [Reinstall the client](releases.md#upgrading-from-v010) before continuing on that version.
+
+`tunnl doctor` reads the same saved settings, environment variables and explicit overrides as the tunnel commands. A saved token only applies to its own relay. The check never sends the token, opens a tunnel, reserves a name or writes client state. A passing result confirms connectivity. Authentication and name availability are checked when you start the tunnel.
+
+```bash
+tunnl doctor
+tunnl doctor --server relay.example.com:443 --port 3001
+tunnl doctor --profile checkout
+tunnl doctor --profile checkout --tunnel api --json
+```
+
+Use `--to` instead of `--port` for a URL. Use `--host-header` for a virtual host and `--domain` to validate a requested name. A profile supplies all three settings itself. The default network budget is five seconds across the entire run. Up to four local probes run at once. Use `--timeout 10s` for a slow network or a large profile.
+
+Each local probe also honors `TUNNL_RESPONSE_HEADER_TIMEOUT`. If you start your tunnel with `--response-header-timeout`, pass the same flag to doctor. Setting it to `0` disables the per-app limit. The overall `--timeout` still applies.
+
+| Result | What to check |
+| --- | --- |
+| Missing token | Create one in **Access** and enter it at the `tunnl configure` prompt. Check whether `TUNNL_SERVER` or `TUNNL_TOKEN` overrides your saved settings. |
+| Local app unreachable | Start the app and confirm its port, URL scheme and Host header. The probe sends HTTP HEAD to the configured path without the query. Any HTTP response, including 404 or 405, confirms reachability. Redirects are never followed. |
+| DNS failed | Verify the relay hostname resolves on this machine. A literal IP address skips the need for a DNS record. |
+| Untrusted certificate | Check the hostname, system clock and certificate chain. Use `--ca-cert file.pem` or `TUNNL_CA_CERT` for a private relay CA. Doctor always verifies trust. Local HTTPS apps use the system trust store. |
+| QUIC inconclusive | Check that the relay is running and its UDP port is published. Try another network. A timeout alone cannot establish that UDP is blocked. |
+| QUIC rejected | A peer answered. Check that the UDP port serves a compatible tunnld relay. |
+
+Once the checks pass, use the suggested command in the same environment. Replace uppercase placeholders with the values you checked, quoting them for your shell. If you passed `--token`, supply that token through `TUNNL_TOKEN`.
+
+For example, after checking `tunnl doctor --to http://127.0.0.1:8080 --domain=`, run `tunnl http --to http://127.0.0.1:8080 --domain=`. Dropping `--to` can expose a different saved app. Open the printed HTTPS link to verify the app. Anyone with the URL can visit until you disconnect.
+
+#### Script output
+
+`--json` writes one object to stdout with `version` (currently `1`), `ok`, `checks` and `next`. Each check includes a stable `code`, a `status` of `pass`, `fail`, `inconclusive` or `skipped`, a human-readable `message`, and an optional `action` or profile `tunnel` label. Use codes for automation. Checks that cannot start because configuration is invalid may be absent. Exit status is 0 for a passing report and 1 otherwise. The report omits tokens, target URLs, raw errors, paths and response contents. Review profile and tunnel names before sharing.
+
+| Area | Result codes |
+| --- | --- |
+| Configuration | `options_invalid`, `settings_invalid`, `token_present`, `token_missing`, `target_valid`, `target_invalid`, `domain_invalid`, `profile_valid`, `profile_invalid`, `domain_conflict` |
+| Local app | `app_reachable`, `app_unreachable`, `app_timeout`, `app_tls_invalid`, `app_skipped` |
+| Relay | `relay_invalid`, `ca_invalid`, `dns_ok`, `dns_failed`, `quic_ok`, `quic_response`, `quic_rejected`, `quic_inconclusive`, `tls_ok`, `tls_untrusted`, `tls_unchecked` |
+
 ### Watch HTTP requests
 
 Add `--verbose` to see live requests in your terminal. For a profile, use `tunnl profile run checkout --verbose`. Each row includes the tunnel name when available.

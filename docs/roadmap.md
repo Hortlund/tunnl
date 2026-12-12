@@ -1,12 +1,12 @@
 # tunnl product roadmap
 
-**December 2026 · v0.2.0 and the next three months**
+**December 2026 · v0.3.0 and the next three months**
 
 Build for a small team that runs its own relay. A developer should be able to share a working preview, see why it failed, and share it again tomorrow at the same address. An operator should be able to upgrade the relay and rotate a credential without losing the team's names.
 
 ## v0.2.0 · Reliable upgrades
 
-**Status — implemented locally, pending release checks.** Keep client and relay upgrades independent. The admin panel ships inside `tunnld`. See the [upgrade instructions](releases.md#upgrading-from-v010) before updating a v0.1.0 client.
+**Released.** v0.2.1 also lets users check for client updates without write access to the installation directory. The admin panel ships inside `tunnld`. See the [upgrade instructions](releases.md#upgrading-from-v010) before updating a v0.1.0 client.
 
 | Area | Included in v0.2.0 | Evidence |
 | --- | --- | --- |
@@ -16,23 +16,30 @@ Build for a small team that runs its own relay. A developer should be able to sh
 
 ### Before publishing stable
 
+The v0.2.0 checklist below records the original verification plan. Unchecked items lack recorded evidence here.
+
 - [x] Rehearse locally with the published v0.1.0 relay and client. Check all four client and relay combinations, a repeated update, a restart, and recovery of the original token, reservation and DNS settings in a fresh volume.
 - [x] Reinstall the macOS client from a local candidate archive and compare saved settings and profiles byte for byte.
 - [ ] Pass the [CI matrix](../.github/workflows/ci.yml) and [release dry run](releases.md#create-and-test-a-release-candidate) on the reviewed source. Publish a candidate and verify its archives, checksums and image digest.
 - [ ] Repeat the upgrade with published artifacts on a disposable Linux host with TLS. Exercise both failed preflight and failed startup. Time the interruption and [restore](production.md#5-back-up-and-restore) and record results in the runbook. Recovery after an image switch is manual.
 - [ ] Verify first upgrade and subsequent self-update on Linux, macOS and Windows with published binaries, including a running Windows process. Confirm credentials and profiles survive. Promote the tested source only when all checks pass.
 
-## After v0.2.0
+## After v0.2.1
 
-The order below is a proposal. Week numbers start after the stable release. The targets describe how to evaluate the work.
+Live request logs are [merged into main](https://github.com/Hortlund/tunnl/pull/49) and awaiting release. Use `--verbose` for local request rows. The remaining milestone order and timing are proposals.
 
-### 1. Make the first tunnel diagnosable · Weeks 1–2
+### v0.3.0 · Diagnostics and onboarding
 
-**First feature — `tunnl doctor`.** Reuse the client's effective configuration and profile validation. Check the local target, relay DNS, certificate trust and QUIC reachability with short deadlines. Report a suspected UDP problem as inconclusive when the cause is ambiguous. Avoid claiming a name or replacing an active tunnel. Support machine-readable output with stable result codes and omit secrets.
+**Implementation complete.** The client, relay and admin changes are ready for release testing.
 
-Show the next useful action in the CLI and the admin empty state. A new operator should be able to create a token, copy a configuration command that contains no token, and verify the first connection. Explain that a temporary URL is public and expires on disconnect.
+- [x] [`tunnl doctor`](client.md#check-a-connection) checks local HTTP, profile settings, DNS, QUIC and certificate trust with a shared deadline. Ambiguous UDP failures are inconclusive.
+- [x] Provide redacted JSON, stable result codes and suggested fixes. Close the probe before sending a token or requesting a name.
+- [x] Guide operators from the [empty dashboard to a first connection](admin.md#connect-a-client) with editable ports, a token-free configuration command and a temporary URL notice.
+- [x] Test stopped apps, invalid hostnames, untrusted certificates, silent UDP and explicit protocol rejection. Verify an HTTPS response and ensure running diagnostics leaves a live session intact.
 
-**Validate with five first-time users** on a provisioned relay. Aim for four to get a successful HTTPS response within two minutes. Test a stopped app, incorrect relay hostname, untrusted certificate and blocked UDP. Each case should give a useful next step. Collect timings in opt-in trials without adding phone-home telemetry.
+#### Onboarding follow-up
+
+- [ ] **Validate with five first-time users** on a provisioned relay. Start timing when each participant opens the empty dashboard. Stop at their first successful public HTTPS response. Aim for four successes within two minutes. Record opt-in timings and where people needed help, without collecting credentials, URLs or automatic telemetry.
 
 ### 2. Explain individual requests · Weeks 3–5
 

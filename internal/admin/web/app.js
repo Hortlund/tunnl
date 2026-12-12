@@ -24,6 +24,7 @@ let tokenRequest = 0;
 let tokenCopyRequest = 0;
 let tokenSnapshot;
 let tunnelSnapshot;
+let suggestedRelay;
 let reservationPrefix = '';
 let reservationRequest = 0;
 let reservationSnapshot;
@@ -201,17 +202,54 @@ function renderTunnels(tunnels, bodyId, emptyId, needsToken) {
   setTableRows(document.getElementById(bodyId), rows);
   const empty = document.getElementById(emptyId);
   empty.textContent = 'No clients connected. ';
-  if (needsToken) {
-    const link = document.createElement('a');
-    link.href = '#access';
-    link.textContent = 'Create a client token';
-    empty.append(link, ' to connect your first tunnel.');
-  } else {
-    const command = document.createElement('code');
-    command.textContent = 'tunnl --port 3001';
-    empty.append('On a configured client, run ', command, ' with your local app’s port.');
-  }
+  const link = document.createElement('a');
+  link.href = '#access';
+  link.textContent = needsToken ? 'Create a client token' : 'Set up a client';
+  const version = document.createElement('code');
+  version.textContent = 'tunnl --version';
+  empty.append('Check ', version, ' first. Diagnostics require v0.3.0 or newer. ', link, '.');
   empty.hidden = tunnels.length > 0;
+}
+
+function updateCommand() {
+  const address = $('#setup-relay').value.trim();
+  const port = $('#setup-port').value.trim();
+  // Only allow plain hostnames and decimal ports in the shell command.
+  const [host, udp, ...extra] = address.split(':');
+  const validPort = value => /^[1-9]\d{0,4}$/.test(value) && Number(value) <= 65535;
+  const validAddress = !extra.length && validPort(udp) && host.length <= 253 &&
+    host.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));
+  const valid = validAddress && validPort(port);
+  $('#copy-command').disabled = !valid;
+  text('configure-command', valid ? `tunnl configure --server ${address} --port ${port}` :
+    validAddress ? 'Use an app port from 1 to 65535.' : 'Enter a hostname or IPv4 address and UDP port, e.g. relay.example.com:443.');
+}
+
+$('#setup-relay').addEventListener('input', updateCommand);
+$('#setup-port').addEventListener('input', updateCommand);
+$('#copy-command').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText($('#configure-command').textContent);
+    showToast('Configuration command copied');
+  } catch {
+    showToast('Select the command and copy it manually');
+    $('#configure-command').focus();
+  }
+});
+
+function renderSetup(data) {
+  $('#setup-banner').hidden = data.active_tunnels > 0 || data.total_connections > 0;
+  text('setup-active', data.active_tunnels ? `View active tunnels (${formatNumber(data.active_tunnels)})` : 'View tunnels');
+  $('#setup-trust').hidden = data.certificate.mode !== 'development' && !data.certificate.staging;
+  // Compose publishes HTTPS and QUIC on the same port. Custom deployments
+  // can override it here without losing their edits to a status refresh.
+  const address = `relay.${data.base_domain}:${data.public_port || 443}`;
+  const input = $('#setup-relay');
+  if (address !== suggestedRelay && input.value === (suggestedRelay ?? '')) {
+    input.value = address;
+    updateCommand();
+  }
+  suggestedRelay = address;
 }
 
 function renderStatus(data) {
@@ -238,6 +276,7 @@ function renderStatus(data) {
   text('resource-disk', system.disk_total_bytes ? `${formatBytes(system.disk_free_bytes)} / ${formatBytes(system.disk_total_bytes)}` : 'Unavailable');
   text('resource-connections', formatNumber(data.total_connections));
   renderCertificate(data.certificate);
+  renderSetup(data);
   // Preserve focus and text selections across status polls.
   const needsToken = !data.managed_tokens && !data.bootstrap_tokens;
   const fingerprint = JSON.stringify([needsToken, data.tunnels]);

@@ -160,8 +160,7 @@ func runProfile(ctx context.Context, args []string) error {
 	return startProfile(ctx, config, name, tunnels)
 }
 
-func startProfile(ctx context.Context, config tunnelConfig, profile string, tunnels []profileTunnel) error {
-	starters := make(map[string]func(context.Context) error, len(tunnels))
+func validateProfileDomains(profile string, tunnels []profileTunnel) error {
 	domains := make(map[string]string)
 	for _, tunnel := range tunnels {
 		label := profile + "/" + tunnel.name
@@ -171,6 +170,17 @@ func startProfile(ctx context.Context, config tunnelConfig, profile string, tunn
 			}
 			domains[tunnel.Domain] = label
 		}
+	}
+	return nil
+}
+
+func startProfile(ctx context.Context, config tunnelConfig, profile string, tunnels []profileTunnel) error {
+	if err := validateProfileDomains(profile, tunnels); err != nil {
+		return err
+	}
+	starters := make(map[string]func(context.Context) error, len(tunnels))
+	for _, tunnel := range tunnels {
+		label := profile + "/" + tunnel.name
 		single := config
 		var err error
 		single.Target, err = targetURL(0, tunnel.Target)
