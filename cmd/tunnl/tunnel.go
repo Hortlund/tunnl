@@ -30,11 +30,16 @@ func (r *relayFlags) bind(flags *flag.FlagSet) {
 	flags.BoolVar(&r.insecure, "insecure", false, "allow an untrusted relay certificate (development only)")
 	flags.StringVar(&r.caFile, "ca-cert", os.Getenv("TUNNL_CA_CERT"), "PEM file containing trusted relay CA certificates for staging or private PKI")
 	flags.BoolVar(&r.noState, "no-state", false, "skip remembering names assigned by older relays")
-	flags.BoolVar(&r.verbose, "verbose", false, "show reconnect and request diagnostics")
+	flags.BoolVar(&r.verbose, "verbose", false, "log HTTP methods, paths (without queries), status, time to response headers (including upload delays) and retry details")
 	flags.DurationVar(&r.responseHeaderTimeout, "response-header-timeout", envDuration("TUNNL_RESPONSE_HEADER_TIMEOUT", 0), "maximum wait for local response headers (0 disables)")
 }
 
-func (r relayFlags) config(saved settings, explicit map[string]bool) (client.Config, error) {
+type tunnelConfig struct {
+	client.Config
+	readyLogger *slog.Logger
+}
+
+func (r relayFlags) config(saved settings, explicit map[string]bool, tunnels int) (tunnelConfig, func(), error) {
 	if !explicit["server"] && saved.Server != "" {
 		r.server = envOr("TUNNL_SERVER", saved.Server)
 	}
@@ -44,28 +49,37 @@ func (r relayFlags) config(saved settings, explicit map[string]bool) (client.Con
 	var roots *x509.CertPool
 	if r.caFile != "" {
 		if r.insecure {
-			return client.Config{}, errors.New("--ca-cert and --insecure cannot be used together")
+			return tunnelConfig{}, nil, errors.New("--ca-cert and --insecure cannot be used together")
 		}
 		bundle, err := os.ReadFile(r.caFile)
 		if err != nil {
-			return client.Config{}, fmt.Errorf("read relay CA certificates: %w", err)
+			return tunnelConfig{}, nil, fmt.Errorf("read relay CA certificates: %w", err)
 		}
 		roots = x509.NewCertPool()
 		if !roots.AppendCertsFromPEM(bundle) {
-			return client.Config{}, errors.New("relay CA file contains no valid PEM certificates")
+			return tunnelConfig{}, nil, errors.New("relay CA file contains no valid PEM certificates")
 		}
 	}
 	if r.token == "" {
-		return client.Config{}, fmt.Errorf("a client token is required for %s; run tunnl configure, set TUNNL_TOKEN, or use --token", r.server)
+		return tunnelConfig{}, nil, fmt.Errorf("a client token is required for %s; run tunnl configure, set TUNNL_TOKEN, or use --token", r.server)
 	}
 	level := slog.LevelInfo
 	if r.verbose {
+		// A disconnected log reader must yield EPIPE, not terminate the tunnel.
+		// Keep this in effect through the final stderr writes at process exit.
+		signal.Ignore(syscall.SIGPIPE)
 		level = slog.LevelDebug
 	}
-	return client.Config{
+	// stdout can share a full pipe with stderr. Neither writer may block OnReady.
+	logger, diagnostics := newEventHandler(os.Stderr, level).tunnelLogger(tunnels)
+	ready, announcements := newEventHandler(os.Stdout, level).tunnelLogger(tunnels)
+	config := client.Config{
 		Server: r.server, Token: r.token, RootCAs: roots,
 		InsecureSkipVerify: r.insecure, DisableState: r.noState, ResponseHeaderTimeout: r.responseHeaderTimeout,
-		Logger: newEventLogger(os.Stderr, level),
+		Logger: logger,
+	}
+	return tunnelConfig{Config: config, readyLogger: ready}, func() {
+		stopEventQueues(diagnostics, announcements)
 	}, nil
 }
 
@@ -73,14 +87,14 @@ func contextForTunnel() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
-func prepareTunnel(config client.Config, label string) (func(context.Context) error, error) {
+func prepareTunnel(config tunnelConfig, label string) (func(context.Context) error, error) {
 	const (
 		initialDelay = 250 * time.Millisecond
 		maxDelay     = 15 * time.Second
 		quietPeriod  = 5 * time.Second
 		stablePeriod = 30 * time.Second
 	)
-	readyLogger := newEventLogger(os.Stdout, slog.LevelInfo)
+	readyLogger := config.readyLogger
 	if label == "" {
 		label = config.Domain
 	}
@@ -137,7 +151,7 @@ func prepareTunnel(config client.Config, label string) (func(context.Context) er
 		}
 		lastURL, reportedOutage = welcome.URL, false
 	}
-	tunnel, err := client.New(config)
+	tunnel, err := client.New(config.Config)
 	if err != nil {
 		return nil, err
 	}

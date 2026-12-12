@@ -152,14 +152,15 @@ func runProfile(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	config, err := relay.config(saved, explicitFlags(flags))
+	config, stopLogging, err := relay.config(saved, explicitFlags(flags), len(tunnels))
 	if err != nil {
 		return err
 	}
+	defer stopLogging()
 	return startProfile(ctx, config, name, tunnels)
 }
 
-func startProfile(ctx context.Context, config client.Config, profile string, tunnels []profileTunnel) error {
+func startProfile(ctx context.Context, config tunnelConfig, profile string, tunnels []profileTunnel) error {
 	starters := make(map[string]func(context.Context) error, len(tunnels))
 	domains := make(map[string]string)
 	for _, tunnel := range tunnels {

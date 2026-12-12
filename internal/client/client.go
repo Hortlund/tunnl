@@ -45,6 +45,15 @@ type Client struct {
 	lastLocalWarning atomic.Pointer[time.Time]
 }
 
+// RequestLog describes the local response at header time, even for long-lived
+// streams. Path is the escaped public path before target rewriting.
+type RequestLog struct {
+	Method, Path string
+	Status       int // Zero when canceled before a response.
+	Duration     time.Duration
+	LocalFailure bool // The client generated the 502.
+}
+
 const localWarningInterval = time.Minute
 
 var ErrRejected = errors.New("relay rejected tunnel")
@@ -258,15 +267,7 @@ func (c *Client) handleStream(stream *quic.Stream, reportResponseSource bool) {
 	}
 	request = request.WithContext(stream.Context())
 	request.RequestURI = ""
-	applyTarget(request.URL, c.config.Target)
-	if c.config.HostHeader != "" {
-		request.Host = c.config.HostHeader
-	} else {
-		request.Host = c.config.Target.Host
-	}
-	request.Close = false
-
-	response, err := c.transport.RoundTrip(request)
+	response, err := c.forward(request)
 	if err != nil {
 		c.logLocalRequestFailure(request.Context(), err)
 	} else {
@@ -288,10 +289,40 @@ func (c *Client) handleStream(stream *quic.Stream, reportResponseSource bool) {
 	}
 }
 
+func (c *Client) forward(request *http.Request) (*http.Response, error) {
+	path := applyTarget(request.URL, c.config.Target)
+	request.Host = c.config.HostHeader
+	if request.Host == "" {
+		request.Host = c.config.Target.Host
+	}
+	request.Close = false
+	ctx := request.Context()
+	if !c.config.Logger.Enabled(ctx, slog.LevelDebug) {
+		return c.transport.RoundTrip(request)
+	}
+
+	started := time.Now()
+	response, err := c.transport.RoundTrip(request)
+	entry := RequestLog{Method: request.Method, Path: path, Duration: time.Since(started)}
+	switch {
+	case err == nil:
+		entry.Status = response.StatusCode
+	case !requestCanceled(ctx, err):
+		entry.Status = http.StatusBadGateway
+		entry.LocalFailure = true
+	}
+	c.config.Logger.DebugContext(ctx, "HTTP request", "request", entry)
+	return response, err
+}
+
+func requestCanceled(ctx context.Context, err error) bool {
+	var streamErr *quic.StreamError
+	return ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.As(err, &streamErr)
+}
+
 func (c *Client) logLocalRequestFailure(ctx context.Context, err error) {
 	level := slog.LevelDebug
-	var streamErr *quic.StreamError
-	if ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.As(err, &streamErr) {
+	if !requestCanceled(ctx, err) {
 		now := time.Now()
 		previous := c.lastLocalWarning.Load()
 		if (previous == nil || now.Sub(*previous) >= localWarningInterval) && c.lastLocalWarning.CompareAndSwap(previous, &now) {
@@ -312,10 +343,12 @@ func (body tunnelRequestBody) Close() error {
 	return nil
 }
 
-func applyTarget(request, target *url.URL) {
+// applyTarget returns the original escaped path for request logs.
+func applyTarget(request, target *url.URL) string {
+	path := request.EscapedPath()
 	request.Scheme = target.Scheme
 	request.Host = target.Host
-	request.RawPath = joinURLPath(target.EscapedPath(), request.EscapedPath())
+	request.RawPath = joinURLPath(target.EscapedPath(), path)
 	request.Path, _ = url.PathUnescape(request.RawPath)
 	if target.RawQuery != "" && request.RawQuery != "" {
 		request.RawQuery = target.RawQuery + "&" + request.RawQuery
@@ -323,6 +356,7 @@ func applyTarget(request, target *url.URL) {
 		request.RawQuery = target.RawQuery + request.RawQuery
 	}
 	request.ForceQuery = request.ForceQuery || target.ForceQuery
+	return path
 }
 
 func joinURLPath(base, requestPath string) string {

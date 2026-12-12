@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -78,10 +79,11 @@ func run() error {
 	if explicit["port"] && explicit["to"] {
 		return errors.New("--port and --to cannot be used together")
 	}
-	config, err := relay.config(settings, explicit)
+	config, stopLogging, err := relay.config(settings, explicit, 1)
 	if err != nil {
 		return err
 	}
+	defer stopLogging()
 	if !explicit["port"] && !explicit["to"] {
 		*port, *targetValue = settings.Port, settings.Target
 	}
@@ -93,13 +95,23 @@ func run() error {
 		return err
 	}
 	config.Domain, config.HostHeader = *domain, *hostHeader
+	ctx, stop := contextForTunnel()
+	defer stop()
+	return runSingleTunnel(ctx, config)
+}
+
+func runSingleTunnel(ctx context.Context, config tunnelConfig) error {
 	start, err := prepareTunnel(config, "")
 	if err != nil {
 		return err
 	}
-	ctx, stop := contextForTunnel()
-	defer stop()
-	return start(ctx)
+	if err := start(ctx); err != nil {
+		// Report through the tunnel's queue before shutdown. A synchronous
+		// write from main could hang on an already full stderr pipe.
+		config.Logger.Error("Command failed", "error", err)
+		return reportedError{err}
+	}
+	return nil
 }
 
 func targetURL(port int, value string) (*url.URL, error) {

@@ -60,6 +60,31 @@ Run `tunnl configure` again to update your defaults. The client stores settings 
 
 Use either `--port` or `--to` for one tunnel. The client hides target query strings in connection logs and `profile show`. It still forwards the full query and stores it in saved configurations and profiles.
 
+### Watch HTTP requests
+
+Add `--verbose` to see live requests in your terminal. For a profile, use `tunnl profile run checkout --verbose`. Each row includes the tunnel name when available.
+
+```bash
+tunnl http --port 3001 --verbose
+```
+
+```text
+13:04:39  GET     /                           200    813µs
+13:04:40  GET     /missing-demo               404      2ms
+13:04:41  POST    /demo                       501      3ms
+13:04:42  GET     /api/users                  502     10ms  local service unavailable
+```
+
+The timer starts when the client begins forwarding the request to the local app. It stops when the client receives response headers or the request fails. A slow upload can increase the displayed duration if the app waits for the request body before responding. The duration excludes response body transfer.
+
+A plain 502 came from the app. A 502 marked `local service unavailable` means the client couldn't get a response. `CANCELED` means the request was interrupted before a response arrived.
+
+In verbose mode, the client queues public URL announcements on stdout separately from request logs and errors on stderr. Forwarding and reconnects continue even when both streams share a slow pipe (`2>&1`). If a pipe closes, the client stops writing to it.
+
+If a queue fills up, the client drops excess messages. The `Log output fell behind` warning reports how many messages that stream skipped across all tunnels. Each tunnel's final error takes priority over pending request rows. At shutdown the client waits up to 250 ms for both streams to drain. A blocked stream can leave messages unwritten, including the final error.
+
+The client shows the escaped public path before adding any local target prefix. It shortens long paths and omits query strings, headers and bodies from request rows. Paths themselves can contain sensitive data. Check verbose output before sharing it.
+
 ## Save tunnels for a project
 
 Save one or more tunnels in a named profile. Each entry has its own local port or URL and optional subdomain. Profiles reuse your configured relay and client token.
