@@ -122,6 +122,7 @@ func prepareTunnel(config tunnelConfig, label string) (func(context.Context) err
 	var lastURL string
 	var connectedAt time.Time
 	var reportedOutage bool
+	var waitingForCapacity bool
 	var statusMu sync.Mutex
 	var notice *time.Timer
 	stopNoticeLocked := func() {
@@ -170,7 +171,7 @@ func prepareTunnel(config tunnelConfig, label string) (func(context.Context) err
 		} else if reportedOutage {
 			config.Logger.Log(context.Background(), levelReady, status)
 		}
-		lastURL, reportedOutage = welcome.URL, false
+		lastURL, reportedOutage, waitingForCapacity = welcome.URL, false, false
 	}
 	tunnel, err := client.New(config.Config)
 	if err != nil {
@@ -203,7 +204,21 @@ func prepareTunnel(config tunnelConfig, label string) (func(context.Context) err
 			if !connectedAt.IsZero() && time.Since(connectedAt) >= stablePeriod {
 				delay = initialDelay
 			}
-			scheduleNotice(ctx)
+			if errors.Is(err, client.ErrCapacity) {
+				statusMu.Lock()
+				stopNoticeLocked()
+				if lastURL == "" {
+					statusMu.Unlock()
+					return fmt.Errorf("%w. Stop another tunnel on this account before starting a new one", err)
+				}
+				if !waitingForCapacity {
+					config.Logger.WarnContext(ctx, "Account tunnel limit reached", "next", "Retrying while the previous connection expires. Stop another tunnel if the account is full.")
+					waitingForCapacity, reportedOutage = true, true
+				}
+				statusMu.Unlock()
+			} else {
+				scheduleNotice(ctx)
+			}
 			retryIn := delay - rand.N(delay/3)
 			config.Logger.DebugContext(ctx, "Retrying relay connection", "retry_in", retryIn.Round(time.Millisecond), "error", err)
 			select {

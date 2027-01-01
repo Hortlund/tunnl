@@ -20,10 +20,17 @@ let savedDNS;
 let dnsBusy = false;
 let dnsConflict = false;
 let dnsPlanRevision = '';
+let confirming = false;
+let accountAfter = '';
+let accountRequest = 0;
+let accountSnapshot;
+let auditRequest = 0;
+let auditSnapshot;
 let tokenRequest = 0;
 let tokenCopyRequest = 0;
 let tokenSnapshot;
 let tunnelSnapshot;
+let historyRequest = 0;
 let suggestedRelay;
 let reservationPrefix = '';
 let reservationRequest = 0;
@@ -31,7 +38,7 @@ let reservationSnapshot;
 let toastTimer;
 const pendingReleases = new Set();
 const offlineReleaseButtons = new Map();
-const pendingRevocations = new Set();
+let credentialBusy = false;
 
 async function api(path, options = {}) {
   const headers = { Accept: 'application/json' };
@@ -68,6 +75,8 @@ function sharePending(load) {
 }
 
 const pollTokens = sharePending(loadTokens);
+const pollAccounts = sharePending(loadAccounts);
+const pollAudit = sharePending(loadAudit);
 const pollReservations = sharePending(loadReservations);
 
 function focusPageHeading() {
@@ -76,6 +85,8 @@ function focusPageHeading() {
 }
 
 function showPage(moveFocus = false) {
+  historyRequest++;
+  $('#requests-dialog').close();
   const route = location.hash.slice(1);
   page = Object.hasOwn(pages, route) ? route : 'overview';
   if (page !== 'overview') flowPlayback.stop();
@@ -87,7 +98,9 @@ function showPage(moveFocus = false) {
   text('page-label', pages[page]);
   document.title = `${pages[page]} · tunnl control`;
   if (moveFocus) focusPageHeading();
-  if (page === 'access') pollTokens().catch(() => {});
+  if (page === 'access') {
+    refreshVisibleView(page, false).catch(error => showToast(error.message));
+  }
   if (page === 'tunnels') pollReservations(reservationPrefix).catch((error) => showToast(error.message));
   if (page === 'dns' && !savedDNS && !dnsBusy) refreshDNS().catch((error) => {
     text('dns-credential', error.message);
@@ -139,16 +152,28 @@ function actionButton(label, action, disabled = false) {
   return button;
 }
 
-function confirmAction(title, detail, action) {
-  const dialog = $('#confirm-dialog');
-  text('confirm-title', title);
-  text('confirm-detail', detail);
-  text('confirm-action', action);
-  dialog.returnValue = '';
-  dialog.showModal();
-  return new Promise((resolve) => {
-    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true });
-  });
+// Claim the shared dialog before any asynchronous impact lookup. Keep the
+// guard until the close event fires, even if the dialog is already hidden.
+async function confirmAction(title, detail, action) {
+  if (confirming) {
+    showToast('Finish the pending confirmation first.');
+    return false;
+  }
+  confirming = true;
+  try {
+    const message = typeof detail === 'function' ? await detail() : detail;
+    const dialog = $('#confirm-dialog');
+    text('confirm-title', title);
+    text('confirm-detail', message);
+    text('confirm-action', action);
+    dialog.returnValue = '';
+    dialog.showModal();
+    return await new Promise(resolve => {
+      dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true });
+    });
+  } finally {
+    confirming = false;
+  }
 }
 
 function updateConnection(online, activeTunnels) {
@@ -194,6 +219,11 @@ function renderTunnels(tunnels, bodyId, emptyId, needsToken) {
       }
     });
     address.append(url, copy);
+    if (bodyId === 'tunnel-rows') {
+      const details = actionButton('Requests', () => showRequests(tunnel).catch(error => showToast(error.message)));
+      details.className = 'button button-outline';
+      address.append(details);
+    }
     cell(row, address, 'domain');
     cell(row, tunnel.remote, 'mono');
     cell(row, formatTime(tunnel.connected_at));
@@ -241,9 +271,7 @@ function renderSetup(data) {
   $('#setup-banner').hidden = data.active_tunnels > 0 || data.total_connections > 0;
   text('setup-active', data.active_tunnels ? `View active tunnels (${formatNumber(data.active_tunnels)})` : 'View tunnels');
   $('#setup-trust').hidden = data.certificate.mode !== 'development' && !data.certificate.staging;
-  // Compose publishes HTTPS and QUIC on the same port. Custom deployments
-  // can override it here without losing their edits to a status refresh.
-  const address = `relay.${data.base_domain}:${data.public_port || 443}`;
+  const address = data.public_quic || `relay.${data.base_domain}:${data.public_port || 443}`;
   const input = $('#setup-relay');
   if (address !== suggestedRelay && input.value === (suggestedRelay ?? '')) {
     input.value = address;
@@ -260,7 +288,7 @@ function renderStatus(data) {
   text('relay-version', data.version ? `Relay ${data.version}` : '');
   $('#relay-version').hidden = !data.version;
   text('dns-wildcard-name', domain);
-  text('dns-relay-name', `relay.${data.base_domain}`);
+  text('dns-relay-name', data.dns_only_hosts.join(', '));
   text('metric-active', formatNumber(data.active_tunnels));
   text('metric-reservations', `${formatNumber(data.reservations)} reserved ${data.reservations === 1 ? 'domain' : 'domains'}`);
   text('relay-uptime', formatDuration(data.uptime_seconds));
@@ -389,7 +417,9 @@ const refreshTelemetry = sharePending(async () => {
 
 async function refreshVisibleView(view, manual) {
   if (view === 'tunnels') await pollReservations(reservationPrefix);
-  if (view === 'access') await pollTokens();
+  if (view === 'access') {
+    await Promise.all([pollTokens(), pollAccounts(accountAfter), pollAudit()]);
+  }
   if (view === 'dns' && manual) return refreshDNS();
   return true;
 }
@@ -429,27 +459,13 @@ async function loadTokens() {
     cell(row, `${token.prefix}…`, 'mono');
     cell(row, formatTime(token.created_at));
     cell(row, formatTime(token.last_used_at, 'Never'));
-    const revokeId = `revoke-token-${token.id}`;
-    const revoke = actionButton('Revoke', async () => {
-      if (pendingRevocations.has(token.id)) return;
-      if (!await confirmAction(`Revoke ${token.label}?`, 'Clients using this token will disconnect and cannot reconnect with it.', 'Revoke token')) return;
-      pendingRevocations.add(token.id);
-      document.getElementById(revokeId)?.setAttribute('disabled', '');
-      try {
-        await api(`/api/v1/tokens/${encodeURIComponent(token.id)}`, { method: 'DELETE' });
-        refreshStatus().catch(() => {});
-        await loadTokens();
-        showToast('Token revoked');
-      } catch (error) {
-        showToast(error.message);
-      } finally {
-        pendingRevocations.delete(token.id);
-        document.getElementById(revokeId)?.removeAttribute('disabled');
-      }
-    }, pendingRevocations.has(token.id));
-    revoke.id = revokeId;
-    revoke.setAttribute('aria-label', `Revoke ${token.label}`);
-    cell(row, revoke);
+    const actions = document.createElement('div');
+    for (const verb of ['Rotate', 'Revoke']) {
+      const button = actionButton(verb, () => changeToken(token, verb).catch(error => showToast(error.message)));
+      button.setAttribute('aria-label', verb + ' ' + token.label);
+      actions.append(button);
+    }
+    cell(row, actions);
     rows.append(row);
   }
   setTableRows($('#token-rows'), rows);
@@ -495,11 +511,14 @@ async function loadReservations(prefix = reservationPrefix) {
       pendingReleases.add(reservation.domain);
       offlineReleaseButtons.get(reservation.domain)?.setAttribute('disabled', '');
       try {
-        await api(`/api/v1/reservations/${encodeURIComponent(reservation.domain)}`, { method: 'DELETE' });
+        if (!reservation.revision) throw new Error('Refresh the reservation list before releasing this name.');
+        const query = '?revision=' + encodeURIComponent(reservation.revision);
+        await api(`/api/v1/reservations/${encodeURIComponent(reservation.domain)}` + query, { method: 'DELETE' });
         refreshStatus().catch(() => {});
         await loadReservations();
         showToast('Reservation released');
       } catch (error) {
+        if (error.status === 409) await Promise.allSettled([loadReservations(), refreshStatus()]);
         showToast(error.message);
       } finally {
         pendingReleases.delete(reservation.domain);
@@ -546,7 +565,7 @@ function updateDNSControls() {
   } else if (cloudflare) {
     if (!current) message = 'Save your settings before previewing records.';
     else if (!savedDNS.credential_available) message = 'Set TUNNL_CLOUDFLARE_API_TOKEN on the server to preview and apply records.';
-    else message = 'Cloudflare API token available. Preview both names before applying.';
+    else message = 'Cloudflare API token available. Preview records before applying.';
   }
   text('dns-credential', message);
 }
@@ -594,7 +613,8 @@ function renderDNSPlan(plan) {
   const rows = document.createDocumentFragment();
   for (const change of plan.changes) {
     const row = document.createElement('tr');
-    cell(row, chip(change.action, change.action === 'unchanged' ? 'offline' : 'ready'));
+    cell(row, change.action === 'manual' ? chip('Set manually', 'offline') :
+      chip(change.action, change.action === 'unchanged' ? 'offline' : 'ready'));
     cell(row, change.name, 'mono');
     cell(row, change.type, 'mono');
     cell(row, change.target, 'mono');
@@ -606,22 +626,43 @@ function renderDNSPlan(plan) {
   $('#dns-plan').hidden = false;
 }
 
+// Both creation and rotation return a one-time credential. Keep ownership
+// of its dialog from the start of the operation through acknowledgement.
+function beginCredentialChange() {
+  if (credentialBusy || confirming) {
+    showToast('Finish the pending action first.');
+    return false;
+  }
+  credentialBusy = true;
+  return true;
+}
+
+async function showSecret(token) {
+  const dialog = $('#secret-dialog');
+  tokenCopyRequest++;
+  text('secret-title', 'Save token for ' + token.label);
+  text('created-secret', token.secret);
+  text('copy-feedback', '');
+  dialog.showModal();
+  loadTokens().catch(error => showToast(error.message));
+  await new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+  text('created-secret', '');
+}
+
 $('#token-form').addEventListener('submit', async (event) => {
   event.preventDefault();
+  if (!beginCredentialChange()) return;
   const label = $('#token-label');
   const button = event.submitter || $('#token-form button');
   button.disabled = true;
   try {
     const token = await api('/api/v1/tokens', { method: 'POST', body: JSON.stringify({ label: label.value }) });
     label.value = '';
-    tokenCopyRequest++;
-    text('created-secret', token.secret);
-    text('copy-feedback', '');
-    $('#secret-dialog').showModal();
-    await loadTokens();
+    await showSecret(token);
   } catch (error) {
     showToast(error.message);
   } finally {
+    credentialBusy = false;
     button.disabled = false;
   }
 });
@@ -637,9 +678,6 @@ $('#copy-secret').addEventListener('click', async () => {
     message = 'Select the token and copy it manually';
   }
   if (request === tokenCopyRequest && $('#secret-dialog').open) text('copy-feedback', message);
-});
-$('#secret-dialog').addEventListener('close', () => {
-  if (!$('#secret-dialog').open) text('created-secret', '');
 });
 
 function filterReservations(prefix) {
@@ -778,3 +816,121 @@ for (const chart of $$('.chart')) chartSizes.observe(chart);
 showPage();
 refreshLive();
 setInterval(refreshLive, 5000);
+
+async function changeToken(token, verb) {
+  if (!beginCredentialChange()) return;
+  const url = '/api/v1/tokens/' + encodeURIComponent(token.id);
+  try {
+    const detail = async () => {
+      const impact = await api(url + '/impact');
+      if (!token.revision || token.revision !== impact.revision) {
+        await loadTokens();
+        throw new Error('This token changed. Review the updated list and try again.');
+      }
+      const { active, reserved } = impact;
+      const names = values => values?.join(', ') || 'none';
+      return 'Clients will disconnect. Active tunnels include ' + names(active) +
+        '. Reserved names include ' + names(reserved) + '. ' +
+        (verb === 'Rotate' ? 'The replacement keeps these names.' : 'Release offline names manually to reuse them.');
+    };
+    if (!await confirmAction(verb + ' ' + token.label + '?', detail, verb + ' token')) return;
+    const query = '?revision=' + encodeURIComponent(token.revision);
+    if (verb === 'Rotate') {
+      const result = await api(url + '/rotate' + query, { method: 'POST' });
+      refreshStatus().catch(() => {});
+      await showSecret(result);
+    } else {
+      await api(url + query, { method: 'DELETE' });
+      showToast('Token revoked');
+      refreshStatus().catch(() => {});
+      await loadTokens();
+    }
+  } catch (error) {
+    if (error.status === 404 || error.status === 409) {
+      // Another operator may have removed or rotated the credential.
+      await Promise.allSettled([loadTokens(), refreshStatus()]);
+    }
+    throw error;
+  } finally {
+    credentialBusy = false;
+  }
+}
+
+async function showRequests(tunnel) {
+  const request = ++historyRequest;
+  let values;
+  try {
+    values = await api('/api/v1/tunnels/' + encodeURIComponent(tunnel.domain) + '/requests?connected_at=' + encodeURIComponent(tunnel.connected_at));
+  } catch (error) {
+    if (request === historyRequest) throw error;
+    return;
+  }
+  if (request !== historyRequest) return;
+  text('requests-title', tunnel.domain + ' · Recent requests');
+  text('request-owner', tunnel.account_id ? 'Account ' + tunnel.account_id : '');
+  const list = $('#requests-list');
+  list.replaceChildren();
+  for (const value of values) {
+    const line = document.createElement('p');
+    line.textContent = [formatTime(value.at), value.method, value.status ?? '—', value.outcome,
+      value.duration_ms + ' ms', formatBytes(value.response_bytes)].join(' · ');
+    list.append(line);
+  }
+  if (!values.length) list.textContent = 'No completed requests on this connection.';
+  $('#requests-dialog').showModal();
+}
+
+async function loadAccounts(after = '') {
+  const request = ++accountRequest;
+  accountAfter = after;
+  const accounts = await api('/api/v1/accounts?after=' + encodeURIComponent(after));
+  if (request !== accountRequest) return;
+  const fingerprint = JSON.stringify([after, accounts]);
+  if (fingerprint === accountSnapshot) return;
+  accountSnapshot = fingerprint;
+  const rows = document.createDocumentFragment();
+  for (const account of accounts) {
+    const row = document.createElement('tr');
+    cell(row, account.email || 'Identity revoked');
+    cell(row, account.id, 'mono');
+    cell(row, account.suspended ? (account.customer ? 'Suspended · ' + account.status : 'Suspended') : account.status);
+    const verb = account.suspended ? 'Resume' : 'Suspend';
+    cell(row, actionButton(verb, async () => {
+      if (!await confirmAction(verb + ' ' + (account.email || account.id) + '?', 'Billing remains unchanged. Suspension closes active tunnels.', verb)) return;
+      try {
+        await api('/api/v1/accounts/' + account.id + '/' + verb.toLowerCase(), { method: 'POST' });
+        await Promise.all([loadAccounts(accountAfter), loadAudit()]);
+      } catch (error) {
+        showToast(error.message);
+      }
+    }));
+    rows.append(row);
+  }
+  const next = $('#more-accounts');
+  next.hidden = !after && accounts.length < 100;
+  next.textContent = accounts.length === 100 ? 'Next 100' : 'First page';
+  next.onclick = () => loadAccounts(accounts.length === 100 ? accounts.at(-1).id : '').catch(error => showToast(error.message));
+  $('#account-panel').hidden = !after && !accounts.length;
+  setTableRows($('#account-rows'), rows);
+}
+
+async function loadAudit() {
+  const request = ++auditRequest;
+  const events = await api('/api/v1/audit');
+  if (request !== auditRequest) return;
+  const fingerprint = JSON.stringify(events);
+  if (fingerprint === auditSnapshot) return;
+  auditSnapshot = fingerprint;
+  const rows = document.createDocumentFragment();
+  for (const event of events) {
+    const row = document.createElement('tr');
+    cell(row, formatTime(event.at * 1000));
+    cell(row, event.actor, 'mono');
+    cell(row, event.action);
+    cell(row, event.target, 'mono');
+    rows.append(row);
+  }
+  setTableRows($('#audit-rows'), rows);
+}
+
+$('#load-audit').addEventListener('click', () => loadAudit().catch(error => showToast(error.message)));

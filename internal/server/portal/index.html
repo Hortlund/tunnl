@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>My tunnels · tunnl</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<header><nav>
+  <a class="brand" href="/"><svg viewBox="0 0 48 48" width="32" height="32" aria-hidden="true"><rect width="48" height="48" rx="12" fill="#655cf4"/><path d="m19 16-8 8 8 8m10-16 8 8-8 8" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>tunnl</a>
+  {{if .Account.ID}}<span>{{.Account.Email}}</span><form action="/logout" method="post">{{template "accountField" $}}<button class="link">Sign out</button></form>
+  {{else}}<a href="https://github.com/Hortlund/tunnl">GitHub ↗</a>{{end}}
+</nav></header>
+{{if not .Account.ID}}
+<main class="welcome">
+  <div>
+    <p class="eyebrow">tunnl / {{if .Private}}private relay{{else}}account portal{{end}}</p>
+    <h1>Share your local app over HTTPS.</h1>
+    <p>Connect a local port, keep a name for your preview and manage access from one place.</p>
+    <a class="primary" href="/login">Sign in or create account <span>→</span></a>
+    <small>{{block "welcome" .}}{{if .Private}}Use an approved email address.{{else}}Use a verified email address.{{end}}{{end}}</small>
+  </div>
+  <svg class="tunnel" viewBox="0 0 400 400" aria-hidden="true">
+    <g transform="rotate(-32 200 200)">
+      <ellipse cx="92" cy="200" rx="57" ry="134"/>
+      <ellipse cx="119" cy="200" rx="57" ry="134"/>
+      <ellipse cx="146" cy="200" rx="57" ry="134"/>
+      <ellipse cx="173" cy="200" rx="57" ry="134"/>
+      <ellipse cx="200" cy="200" rx="57" ry="134"/>
+      <ellipse cx="227" cy="200" rx="57" ry="134"/>
+      <ellipse cx="254" cy="200" rx="57" ry="134"/>
+      <ellipse cx="281" cy="200" rx="57" ry="134"/>
+      <ellipse cx="308" cy="200" rx="57" ry="134"/>
+      <path d="M12 200H388" stroke-width="4"/><circle cx="12" cy="200" r="9"/><circle cx="388" cy="200" r="9"/>
+    </g>
+  </svg>
+</main>
+{{else}}
+<main>
+  <div class="row"><h1>My tunnels</h1><a href="/">Refresh ↻</a></div>
+  <p>{{.Connected}} of {{.Limit}} connected · {{.Reserved}} of {{.Limit}} names reserved · {{.RPS}} requests/s · {{.Egress}} MiB/s outbound</p>
+  {{if .Secret}}<aside role="status"><strong>Save your new token now</strong>
+    <p>It won’t appear again. Paste it at the CLI prompt.</p>
+    <div class="row"><code id="secret">{{.Secret}}</code><button data-copy="secret">Copy</button><a href="/">Done</a></div></aside>{{end}}
+  {{if .Account.Suspended}}<section><h2>Access suspended</h2><p>Contact the relay operator for help.</p></section>{{end}}
+  {{block "plan" .}}{{end}}
+  {{if gt .Reserved .Limit}}<p>Only the first {{.Limit}} reserved names in alphabetical order can connect. Release unused names to change which ones are available.</p>{{end}}
+  {{if or .Active .Account.Prefix}}
+  <section>
+    <div class="row">
+      <div><h2>Client token</h2><p>{{if .Account.Prefix}}<code>{{.Account.Prefix}}…</code> · Rotating or revoking disconnects all clients. Reserved names stay yours.{{else}}Create a token, then run these commands to share port 3001.{{end}}</p></div>
+      {{if .Active}}<form method="post" action="/token" {{if .Account.Prefix}}data-confirm="Replace your token and disconnect all clients?"{{end}}>{{template "accountField" $}}<input type="hidden" name="prefix" value="{{.Account.Prefix}}"><button class="primary">{{if .Account.Prefix}}Rotate token{{else}}Create token{{end}}</button></form>{{end}}
+      {{if .Account.Prefix}}<form method="post" action="/revoke" data-confirm="Revoke this token and disconnect all clients?">{{template "accountField" $}}<input type="hidden" name="prefix" value="{{.Account.Prefix}}"><button class="danger">Revoke</button></form>{{end}}
+    </div>
+    {{if .Active}}
+    <pre><code id="setup">tunnl configure --server {{.Relay}} --port 3001</code><button data-copy="setup">Copy setup</button></pre>
+    <p>After configuration succeeds, run this command to share port 3001.</p>
+    <pre><code id="start">tunnl http --server {{.Relay}} --port 3001 --domain=</code><button data-copy="start">Copy start command</button></pre>
+    <a href="https://github.com/Hortlund/tunnl/blob/main/docs/client.md">Install the CLI and configure a project ↗</a>
+    {{end}}
+  </section>
+  {{end}}
+  <section>
+    <div class="row"><h2>Public URLs</h2>
+    {{if and .Active (lt .Reserved .Limit)}}<form method="post" action="/reserve" class="row">{{template "accountField" $}}
+      <input name="domain" required aria-label="Subdomain" minlength="3" maxlength="63" pattern="[a-zA-Z0-9][a-zA-Z0-9\-]+[a-zA-Z0-9]" placeholder="my-demo">
+      <button>Reserve name</button>
+    </form>{{end}}</div>
+    {{range .Domains}}
+    <div class="row domain"><div>{{if .Online}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.URL}} ↗</a>{{else}}<code>{{.URL}}</code>{{end}}<p>{{if .Revision}}<code>tunnl http --server {{$.Relay}} --port 3001 --domain={{.Name}}</code>{{else}}Temporary{{end}}</p></div>
+    {{if .Online}}<strong>● Connected</strong>{{else}}Offline
+    <form method="post" action="/release" data-confirm="Release this name? Someone else could claim it.">{{template "accountField" $}}
+      <input type="hidden" name="domain" value="{{.Name}}">
+      <input type="hidden" name="revision" value="{{.Revision}}">
+      <button class="danger">Release</button>
+    </form>{{end}}</div>
+    {{else}}<p>No tunnels yet. Run <code>tunnl http --server {{$.Relay}} --port 3001 --domain=my-demo</code> after setup to reserve a name.</p>{{end}}
+  </section>
+</main>
+{{end}}
+</body>
+</html>
+{{define "accountField"}}<input type="hidden" name="account" value="{{.Account.ID}}">{{end}}

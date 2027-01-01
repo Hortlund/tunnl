@@ -148,6 +148,8 @@ tunnl profile run checkout
 
 To start just the API, run `tunnl profile run checkout api`. Press `Ctrl+C` to stop the tunnels started by that command. Use distinct subdomains for tunnels you run at the same time. Omit `--domain` to get an automatic URL, or use `--to` with a URL in place of `--port`.
 
+If a new tunnel reaches the account limit, stop another tunnel before starting it again. A previously connected client retries with backoff while the relay waits for its previous connection to expire.
+
 Tunnl reconnects automatically after a network interruption. Brief retries are quiet. Longer interruptions show a reconnecting event followed by a recovery event. Local service request failures warn at most once per minute per tunnel. Add `--verbose` to see individual retries and request diagnostics.
 
 Events show the time and, for profiles and named tunnels, the tunnel name. Redirected output also includes the date and UTC offset. Output uses color on supported terminals and plain text when redirected or when `NO_COLOR=1` is set.

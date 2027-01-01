@@ -13,6 +13,7 @@ const (
 	ALPN               = "tunnl/1"
 	RejectedCode       = 1
 	ReplacedCode       = 2
+	CapacityCode       = 6
 	maxFrameBytes      = 16 << 10
 	MaxHTTPHeaderBytes = (1 << 20) + (4 << 10)
 	QUICIdleTimeout    = 45 * time.Second

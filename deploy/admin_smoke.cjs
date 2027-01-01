@@ -37,13 +37,80 @@ async function checkTokenCopy(page) {
   assert(await page.evaluate(() => window.copied === document.querySelector("#created-secret").textContent));
   await page.click("#secret-dialog [value=done]");
   await page.waitForFunction(() => !document.querySelector("#created-secret").textContent);
+  // Another operator rotates after the row is rendered, before impact is read.
+  const csrf = await page.locator('meta[name="csrf-token"]').getAttribute("content");
+  await page.route("**/tokens/*/impact", async route => {
+    const url = route.request().url();
+    const { revision } = await (await page.request.get(url)).json();
+    const response = await page.request.post(url.replace(/impact$/, "rotate?revision=" + revision), {
+      headers: { "X-CSRF-Token": csrf },
+    });
+    assert.equal(response.status(), 200);
+    await route.continue();
+  }, { times: 1 });
+  await page.getByRole("button", { name: "Revoke first", exact: true }).click();
+  await page.waitForSelector('#toast:text("This token changed")');
+  assert.equal(await page.locator("#confirm-dialog[open]").count(), 0);
+  // Hold the first impact lookup while another destructive action is clicked.
+  let resume;
+  const gate = new Promise(resolve => { resume = resolve; });
+  let impacts = 0;
+  await page.route("**/tokens/*/impact", async route => {
+    impacts++;
+    await gate;
+    await route.continue();
+  });
+  await Promise.all([
+    page.waitForRequest(request => request.url().endsWith("/impact")),
+    page.getByRole("button", { name: "Rotate first", exact: true }).click(),
+  ]);
+  await page.getByRole("button", { name: "Revoke second", exact: true }).click();
+  resume();
+  await page.waitForSelector("#confirm-dialog[open]");
+  assert.equal(await page.textContent("#confirm-title"), "Rotate first?");
+  assert.equal(impacts, 1);
+  await page.unroute("**/tokens/*/impact");
+  // A second mutation must also be blocked after confirmation, while the
+  // replacement secret is in flight.
+  const rotate = /\/tokens\/[^/]+\/rotate\?revision=.+/;
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  await page.route(rotate, async route => {
+    await pending;
+    await route.continue();
+  });
+  await Promise.all([page.waitForRequest(rotate), page.click("#confirm-action")]);
+  await page.getByRole("button", { name: "Rotate second", exact: true }).click();
+  await page.fill("#token-label", "overlap");
+  await page.click("#token-form button");
+  assert.equal(await page.locator("#confirm-dialog[open]").count(), 0);
+  finish();
+  await page.waitForSelector("#secret-dialog[open]");
+  assert.equal(await page.textContent("#secret-title"), "Save token for first");
+  await page.unroute(rotate);
+  await page.click("#secret-dialog [value=done]");
   await revokeToken(page, "first");
-  await revokeToken(page, "second");
+  // Another operator revokes the remaining token before its preview loads.
+  await page.route("**/tokens/*/impact", async route => {
+    const url = route.request().url();
+    const { revision } = await (await page.request.get(url)).json();
+    const response = await page.request.delete(url.replace(/\/impact$/, "?revision=" + revision), {
+      headers: { "X-CSRF-Token": csrf },
+    });
+    assert.equal(response.status(), 204);
+    await route.continue();
+  }, { times: 1 });
+  const removed = page.getByRole("button", { name: "Rotate second", exact: true });
+  await removed.click();
+  await page.waitForSelector('#toast:text("managed token was not found")');
+  assert.equal(await removed.count(), 0);
+  assert.equal(await page.locator("#confirm-dialog[open]").count(), 0);
 }
 
 async function checkClientSetup(page) {
   const command = page.locator("#copy-command");
   assert.equal(await page.inputValue("#setup-relay"), "relay.tunnl.test:443");
+  assert.equal(await page.textContent("#dns-relay-name"), "relay.tunnl.test");
   await page.fill("#setup-relay", "invalid address:443");
   assert(await command.isDisabled());
   await page.fill("#setup-relay", "relay.example.test:8443");
@@ -58,6 +125,31 @@ async function checkClientSetup(page) {
   assert.equal(await page.evaluate(() => window.copied), "tunnl configure --server relay.example.test:8443 --port 5173");
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.match(await page.textContent(".client-setup"), /tunnl --version.*v0\.3\.0 or newer.*v0\.1\.0.*public.*tunnl doctor/s);
+}
+
+async function checkHistorySelection(page) {
+  const button = page.locator("#tunnel-rows").getByRole("button", { name: "Requests" });
+  const history = /\/tunnels\/upgrade\/requests\?/;
+  for (const dismiss of [false, true]) {
+    let resume;
+    const gate = new Promise(resolve => { resume = resolve; });
+    await page.route(history, async route => {
+      await gate;
+      await route.fulfill({ json: [] });
+    }, { times: 1 });
+    const [first] = await Promise.all([page.waitForRequest(history), button.click()]);
+    await button.click();
+    await page.waitForSelector("#requests-dialog[open]");
+    assert.match(await page.textContent("#requests-list"), /GET · 200/);
+    if (dismiss) await page.click("#requests-dialog button");
+    const finished = page.waitForEvent("requestfinished", request => request === first);
+    resume();
+    await finished;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await page.locator("#requests-dialog[open]").count(), dismiss ? 0 : 1);
+    assert.match(await page.textContent("#requests-list"), /GET · 200/);
+    if (!dismiss) await page.click("#requests-dialog button");
+  }
 }
 
 async function smoke() {
@@ -81,12 +173,18 @@ async function smoke() {
     const release = page.getByRole("button", { name: "Release upgrade" });
     await copy.click();
     assert.equal(await page.evaluate(() => window.copied), "https://upgrade.tunnl.test");
+    await checkHistorySelection(page);
     await release.waitFor();
     assert(await release.isDisabled());
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
     await page.click("[data-page=access]");
     await checkClientSetup(page);
+    await Promise.all([
+      page.waitForResponse(response => response.url().includes("/api/v1/accounts?after=")),
+      page.waitForResponse(response => response.url().endsWith("/api/v1/audit")),
+      page.click("#refresh"),
+    ]);
     await page.setViewportSize({ width: 1440, height: 900 });
     await checkTokenCopy(page);
     await revokeToken(page, "smoke");
@@ -97,6 +195,18 @@ async function smoke() {
       assert.match(message, /tunnl --version.*v0\.3\.0 or newer/);
       assert.doesNotMatch(message, /tunnl doctor/);
     }
+    // Simulate a stale confirmation and verify the dashboard refreshes
+    // without automatically retrying the destructive operation.
+    await page.route("**/reservations/upgrade?*", async route => {
+      const url = new URL(route.request().url());
+      assert(url.searchParams.get("revision"));
+      url.searchParams.set("revision", "stale");
+      await route.continue({ url: url.href });
+    }, { times: 1 });
+    await release.click();
+    await page.click("#confirm-action");
+    await page.waitForSelector('#toast:text("reservation changed")');
+    assert(await release.isEnabled());
     await release.click();
     await page.click("#confirm-action");
     await release.waitFor({ state: "detached" });

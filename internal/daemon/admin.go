@@ -1,4 +1,4 @@
-package main
+package daemon
 
 import (
 	"context"
@@ -7,16 +7,19 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/Hortlund/tunnl/internal/admin"
+	"github.com/Hortlund/tunnl/internal/names"
 )
 
 func runAdmin(args []string) error {
 	flags := flag.NewFlagSet("tunnld admin", flag.ContinueOnError)
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "Usage: tunnld admin [flags] <status|metrics|tokens|reservations|dns>")
+		fmt.Fprintln(flags.Output(), "Usage: tunnld admin [flags] <status|metrics|tokens|requests|accounts|audit|reservations|dns>")
 		flags.PrintDefaults()
 	}
 	adminURL := flags.String("url", envOr("TUNNL_ADMIN_URL", "http://127.0.0.1:9090"), "admin API URL")
@@ -58,6 +61,48 @@ func runAdmin(args []string) error {
 			fmt.Printf("  %s  %s  connected %s\n", address, tunnel.Remote, tunnel.ConnectedAt.Local().Format(time.RFC3339))
 		}
 		return nil
+	case "requests":
+		if len(command) != 2 {
+			return errors.New("usage: tunnld admin requests DOMAIN")
+		}
+		rows, err := client.Requests(ctx, command[1])
+		if err != nil {
+			return err
+		}
+		if *jsonOutput {
+			return printJSON(rows)
+		}
+		fmt.Println("Latest 50 completed requests · 2048 across the relay · current connection only")
+		for _, row := range rows {
+			status := "—"
+			if row.Status != 0 {
+				status = strconv.Itoa(row.Status)
+			}
+			fmt.Printf("%s  %s  %s  %s  %dms  %d bytes\n", row.At.Local().Format(time.RFC3339), row.Method, status, row.Outcome, row.DurationMS, row.Bytes)
+		}
+		return nil
+	case "accounts":
+		if len(command) == 3 && (command[1] == "suspend" || command[1] == "resume") {
+			return client.Suspend(ctx, command[2], command[1] == "suspend")
+		}
+		if len(command) < 2 || len(command) > 3 || command[1] != "list" {
+			return errors.New("usage: tunnld admin accounts list [AFTER_ID] | suspend ID | resume ID")
+		}
+		after := ""
+		if len(command) == 3 {
+			after = command[2]
+		}
+		rows, err := client.Accounts(ctx, after)
+		if err != nil {
+			return err
+		}
+		return printJSON(rows)
+	case "audit":
+		rows, err := client.Audit(ctx)
+		if err != nil {
+			return err
+		}
+		return printJSON(rows)
 	case "metrics":
 		metrics, err := client.Metrics(ctx)
 		if err != nil {
@@ -82,6 +127,16 @@ func runAdmin(args []string) error {
 	default:
 		return fmt.Errorf("unknown admin command %q", command[0])
 	}
+}
+
+func revisionFlag(flags *flag.FlagSet, source string, revision *string) {
+	flags.Func("revision", "expected revision from "+source, func(value string) error {
+		if strings.TrimSpace(value) == "" {
+			return errors.New("revision cannot be empty")
+		}
+		*revision = value
+		return nil
+	})
 }
 
 func runAdminReservations(ctx context.Context, client *admin.Client, args []string, jsonOutput bool) error {
@@ -110,16 +165,41 @@ func runAdminReservations(ctx context.Context, client *admin.Client, args []stri
 			return nil
 		}
 		writer := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(writer, "DOMAIN\tCONNECTED\tLAST CONNECTED")
+		fmt.Fprintln(writer, "DOMAIN\tCONNECTED\tLAST CONNECTED\tREVISION")
 		for _, value := range reservations {
-			fmt.Fprintf(writer, "%s\t%t\t%s\n", value.Domain, value.Connected, formatAdminTime(&value.LastSeen))
+			fmt.Fprintf(writer, "%s\t%t\t%s\t%s\n", value.Domain, value.Connected, formatAdminTime(&value.LastSeen), value.Revision)
 		}
 		return writer.Flush()
 	case "release":
-		if len(args) != 2 {
-			return errors.New("provide the offline reservation's domain label to release")
+		flags := flag.NewFlagSet("tunnld admin reservations release", flag.ContinueOnError)
+		var revision string
+		revisionFlag(flags, "reservations list", &revision)
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
 		}
-		if err := client.ReleaseReservation(ctx, args[1]); err != nil {
+		if flags.NArg() != 1 {
+			return errors.New("usage: tunnld admin reservations release [--revision REVISION] DOMAIN")
+		}
+		domain, err := names.Normalize(flags.Arg(0))
+		if err != nil {
+			return err
+		}
+		// Check support even with an explicit revision. Older relays ignore
+		// the query parameter and would release the name unconditionally.
+		rows, err := client.Reservations(ctx, domain)
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 || rows[0].Domain != domain {
+			return errors.New("reservation was not found")
+		}
+		if rows[0].Revision == "" {
+			return errors.New("relay did not return a reservation revision")
+		}
+		if revision != "" && revision != rows[0].Revision {
+			return errors.New("reservation changed, review the list again")
+		}
+		if err := client.ReleaseReservation(ctx, domain, rows[0].Revision); err != nil {
 			return err
 		}
 		fmt.Println("Domain reservation released")
@@ -152,7 +232,7 @@ func formatAdminTime(value *time.Time) string {
 
 func runAdminTokens(ctx context.Context, client *admin.Client, args []string, jsonOutput bool) error {
 	if len(args) == 0 {
-		return errors.New("token command required: list, create, or revoke")
+		return errors.New("token command required: list, create, impact, rotate, or revoke")
 	}
 	switch args[0] {
 	case "list":
@@ -194,19 +274,50 @@ func runAdminTokens(ctx context.Context, client *admin.Client, args []string, js
 		}
 		fmt.Printf("created token %s (%s)\n%s\n\nStore this secret now; it cannot be retrieved again.\n", created.Label, created.ID, created.Secret)
 		return nil
-	case "revoke":
-		flags := flag.NewFlagSet("tunnld admin tokens revoke", flag.ContinueOnError)
-		id := flags.String("id", "", "token ID to revoke")
+	case "impact", "rotate", "revoke":
+		flags := flag.NewFlagSet("tunnld admin tokens "+args[0], flag.ContinueOnError)
+		id := flags.String("id", "", "token ID")
+		var revision string
+		revisionFlag(flags, "tokens impact", &revision)
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 0 || *id == "" {
-			return errors.New("usage: tunnld admin tokens revoke --id TOKEN_ID")
+			return fmt.Errorf("usage: tunnld admin tokens %s --id TOKEN_ID [--revision REVISION]", args[0])
 		}
-		if err := client.RevokeToken(ctx, *id); err != nil {
+		// Older relays accept DELETE without checking the revision. Require
+		// an impact preview before revocation even for a reviewed revision.
+		if args[0] != "rotate" || revision == "" {
+			impact, err := client.Impact(ctx, *id)
+			if err != nil {
+				return err
+			}
+			if args[0] == "impact" {
+				return printJSON(impact)
+			}
+			if impact.Revision == "" {
+				return errors.New("relay returned an empty credential revision")
+			}
+			if revision != "" && revision != impact.Revision {
+				return admin.ErrStaleToken
+			}
+			revision = impact.Revision
+		}
+		if args[0] == "revoke" {
+			if err := client.RevokeToken(ctx, *id, revision); err != nil {
+				return err
+			}
+			fmt.Println("token revoked")
+			return nil
+		}
+		result, err := client.RotateToken(ctx, *id, revision)
+		if err != nil {
 			return err
 		}
-		fmt.Println("token revoked")
+		if jsonOutput {
+			return printJSON(result)
+		}
+		fmt.Println(result.Secret)
 		return nil
 	default:
 		return fmt.Errorf("unknown token command %q", args[0])

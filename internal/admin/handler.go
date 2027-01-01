@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
 	"io"
 	"log/slog"
@@ -19,19 +20,28 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Hortlund/tunnl/internal/store"
 )
 
 //go:embed web/*
 var webFiles embed.FS
 
 type Backend interface {
+	Counters() Counters
+	Accounts(context.Context, string) ([]store.Account, error)
+	Suspend(context.Context, string, bool) error
+	Audit(context.Context) ([]store.Event, error)
+	Requests(context.Context, string, time.Time) ([]Request, error)
+	Impact(context.Context, string) (Impact, error)
+	RotateToken(context.Context, string, string) (CreatedToken, error)
 	Status(context.Context) (Status, error)
 	Metrics(context.Context) (Metrics, error)
 	Tokens(context.Context) ([]Token, error)
 	CreateToken(context.Context, string) (CreatedToken, error)
-	RevokeToken(context.Context, string) error
+	RevokeToken(context.Context, string, string) error
 	Reservations(context.Context, string) ([]Reservation, error)
-	ReleaseReservation(context.Context, string) error
+	ReleaseReservation(context.Context, string, string) error
 	DNS(context.Context) (DNSConfig, error)
 	SetDNS(context.Context, DNSConfig) (DNSConfig, error)
 	ReconcileDNS(context.Context, string) (OperationResult, error)
@@ -98,6 +108,7 @@ func (h *Handler) Routes() http.Handler {
 		writer.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /{$}", h.requireAuth(h.indexPage))
+	mux.HandleFunc("GET /metrics", h.requireAuth(h.prometheus))
 	mux.HandleFunc("GET /api/v1/status", h.requireAuth(h.status))
 	mux.HandleFunc("GET /api/v1/metrics", h.requireAuth(h.metrics))
 	mux.HandleFunc("GET /api/v1/tokens", h.requireAuth(h.tokens))
@@ -109,6 +120,56 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("PUT /api/v1/dns", h.requireAuth(h.setDNS))
 	mux.HandleFunc("POST /api/v1/dns/reconcile", h.requireAuth(h.reconcileDNS))
 	mux.HandleFunc("GET /api/v1/dns/plan", h.requireAuth(h.planDNS))
+	mux.HandleFunc("GET /api/v1/accounts", h.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		accounts, err := h.backend.Accounts(r.Context(), r.URL.Query().Get("after"))
+		writeResult(w, accounts, err)
+	}))
+	for _, action := range []string{"suspend", "resume"} {
+		mux.HandleFunc("POST /api/v1/accounts/{id}/"+action, h.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+			if err := h.backend.Suspend(r.Context(), r.PathValue("id"), action == "suspend"); err != nil {
+				writeError(w, 400, "account update failed")
+				return
+			}
+			w.WriteHeader(204)
+		}))
+	}
+	mux.HandleFunc("GET /api/v1/audit", h.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		events, err := h.backend.Audit(r.Context())
+		writeResult(w, events, err)
+	}))
+	mux.HandleFunc("GET /api/v1/tunnels/{domain}/requests", h.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var connected time.Time
+		if raw := r.URL.Query().Get("connected_at"); raw != "" {
+			ts, err := time.Parse(time.RFC3339Nano, raw)
+			if err != nil || ts.IsZero() {
+				writeError(w, http.StatusBadRequest, "invalid connection timestamp")
+				return
+			}
+			connected = ts
+		}
+		events, err := h.backend.Requests(r.Context(), r.PathValue("domain"), connected)
+		if errors.Is(err, ErrStaleTunnel) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeResult(w, events, err)
+	}))
+	mux.HandleFunc("GET /api/v1/tokens/{id}/impact", h.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		impact, err := h.backend.Impact(r.Context(), r.PathValue("id"))
+		if err != nil {
+			writeTokenError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, impact)
+	}))
+	mux.HandleFunc("POST /api/v1/tokens/{id}/rotate", h.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		token, err := h.backend.RotateToken(r.Context(), r.PathValue("id"), r.URL.Query().Get("revision"))
+		if err != nil {
+			writeTokenError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, token)
+	}))
 	return h.securityHeaders(mux)
 }
 
@@ -131,7 +192,7 @@ func (h *Handler) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if !ok {
-			if strings.HasPrefix(request.URL.Path, "/api/") {
+			if request.URL.Path == "/metrics" || strings.HasPrefix(request.URL.Path, "/api/") {
 				writeError(writer, http.StatusUnauthorized, "authentication required")
 				return
 			}
@@ -196,7 +257,7 @@ func (h *Handler) renderLogin(writer http.ResponseWriter, status int, data login
 func (h *Handler) rateLimited(writer http.ResponseWriter, request *http.Request, retryAfter time.Duration) {
 	seconds := int((retryAfter + time.Second - 1) / time.Second)
 	writer.Header().Set("Retry-After", strconv.Itoa(seconds))
-	if strings.HasPrefix(request.URL.Path, "/api/") {
+	if request.URL.Path == "/metrics" || strings.HasPrefix(request.URL.Path, "/api/") {
 		writeError(writer, http.StatusTooManyRequests, "too many failed authentication attempts")
 		return
 	}
@@ -320,11 +381,24 @@ func (h *Handler) createToken(writer http.ResponseWriter, request *http.Request)
 }
 
 func (h *Handler) revokeToken(writer http.ResponseWriter, request *http.Request) {
-	if err := h.backend.RevokeToken(request.Context(), request.PathValue("id")); err != nil {
-		writeError(writer, http.StatusBadRequest, err.Error())
+	if err := h.backend.RevokeToken(request.Context(), request.PathValue("id"), request.URL.Query().Get("revision")); err != nil {
+		writeTokenError(writer, err)
 		return
 	}
 	writer.WriteHeader(http.StatusNoContent)
+}
+
+func writeTokenError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrTokenNotFound):
+		writeError(w, http.StatusNotFound, ErrTokenNotFound.Error())
+	case errors.Is(err, ErrStaleToken):
+		writeError(w, http.StatusConflict, ErrStaleToken.Error())
+	case errors.Is(err, ErrBootstrapConflict):
+		writeError(w, http.StatusConflict, ErrBootstrapConflict.Error())
+	default:
+		writeError(w, http.StatusInternalServerError, "operation failed")
+	}
 }
 
 func (h *Handler) dns(writer http.ResponseWriter, request *http.Request) {
@@ -338,7 +412,7 @@ func (h *Handler) reservations(writer http.ResponseWriter, request *http.Request
 }
 
 func (h *Handler) releaseReservation(writer http.ResponseWriter, request *http.Request) {
-	if err := h.backend.ReleaseReservation(request.Context(), request.PathValue("domain")); err != nil {
+	if err := h.backend.ReleaseReservation(request.Context(), request.PathValue("domain"), request.URL.Query().Get("revision")); err != nil {
 		writeError(writer, http.StatusConflict, err.Error())
 		return
 	}
@@ -445,4 +519,25 @@ func GenerateAdminToken() (string, error) {
 		return "", err
 	}
 	return "tna_" + value, nil
+}
+
+// Keep the scrape free of tenant, request and credential labels.
+func (h *Handler) prometheus(w http.ResponseWriter, _ *http.Request) {
+	status := h.backend.Counters()
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	fmt.Fprintf(w, `# TYPE tunnl_active_tunnels gauge
+tunnl_active_tunnels %d
+# TYPE tunnl_connections_total counter
+tunnl_connections_total %d
+# TYPE tunnl_requests_total counter
+tunnl_requests_total %d
+# TYPE tunnl_relay_failures_total counter
+tunnl_relay_failures_total %d
+# TYPE tunnl_limited_requests_total counter
+tunnl_limited_requests_total %d
+# TYPE tunnl_response_bytes_total counter
+tunnl_response_bytes_total %d
+# TYPE tunnl_billing_refresh_failures_total counter
+tunnl_billing_refresh_failures_total %d
+`, status.ActiveTunnels, status.TotalConnections, status.TotalRequests, status.FailedRequests, status.LimitedRequests, status.ResponseBytes, status.BillingFailures)
 }

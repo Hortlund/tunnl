@@ -457,3 +457,8 @@ dialog::backdrop { background: #171d396e; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; }
 }
+
+#token-rows .row-action:first-child { color: var(--accent-deep); border-color: var(--line); margin-right: 6px; }
+#requests-list { display: grid; gap: 8px; max-height: 50vh; overflow-y: auto; }
+#requests-dialog { width: min(680px, calc(100% - 32px)); }
+#confirm-detail { max-height: 50vh; overflow: auto; }

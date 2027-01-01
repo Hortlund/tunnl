@@ -87,3 +87,27 @@ func TestWebSocketRetryChecksReplacementCapability(t *testing.T) {
 		t.Fatalf("expected unsupported upgrade on replacement, got %v", err)
 	}
 }
+
+func TestAccountDomainIndex(t *testing.T) {
+	r := newRegistry()
+	conn := testTunnelConnection{ctx: t.Context()}
+	old := &session{owner: "account:a", domain: "demo", conn: conn}
+	r.register(old)
+	r.register(&session{owner: "account:b", domain: "demo", conn: conn})
+	r.unregister(old)
+	r.register(&session{owner: "account:b", domain: "app", conn: conn})
+	if domains := r.connectedDomains("account:b"); len(domains) != 2 || domains[0] != "app" || domains[1] != "demo" {
+		t.Fatal(domains)
+	}
+	if len(r.connectedDomains(old.owner)) != 0 || r.activeForOwner("account:b", "app") != 1 {
+		t.Fatal("incorrect owner index")
+	}
+	r.register(&session{owner: "account:a", domain: "keep", conn: conn})
+	r.register(&session{owner: "classic", domain: "legacy", conn: conn})
+	r.disconnectAccount("account:missing")
+	r.disconnectAccount("account:b")
+	if len(r.byAccount) != 1 || r.byAccount["account:b"] != nil || r.count() != 2 ||
+		r.lookup("keep") == nil || r.lookup("legacy") == nil || r.activeForOwner("account:a", "") != 1 {
+		t.Fatal("stale account index")
+	}
+}

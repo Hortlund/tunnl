@@ -305,6 +305,7 @@ func LoadManual(certPath, keyPath string) (tls.Certificate, error) {
 	if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
 		return tls.Certificate{}, fmt.Errorf("TLS certificate is outside its validity period")
 	}
+	certificate.Leaf = leaf
 	return certificate, nil
 }
 

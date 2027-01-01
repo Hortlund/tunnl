@@ -38,14 +38,18 @@ const (
 var (
 	errAuthentication  = errors.New("authentication failed")
 	errTemporaryDomain = errors.New("temporary tunnel names cannot be reserved")
+	errRelayDomain     = errors.New("domain is reserved for the relay")
 )
 
 type Config struct {
+	Portal             PortalConfig
 	HTTPAddr           string
 	HTTPSAddr          string
 	QUICAddr           string
 	BaseDomain         string
 	PublicPort         int
+	PublicQUICHost     string
+	PublicQUICPort     int
 	Database           string
 	AuthTokens         []string
 	TrustProxyHeaders  bool
@@ -67,6 +71,8 @@ type Config struct {
 }
 
 type Server struct {
+	history           history
+	portal            *portal
 	config            Config
 	store             *store.Store
 	registry          *registry
@@ -98,11 +104,24 @@ func newServer(config Config, checkOnly bool) (*Server, error) {
 		return nil, err
 	}
 	config.BaseDomain = baseDomain
+	if err := config.Portal.validate(config); err != nil {
+		return nil, err
+	}
 	if config.Database == "" {
 		return nil, errors.New("database path is required")
 	}
 	if config.PublicPort < 0 || config.PublicPort > 65535 {
 		return nil, errors.New("public port must be between 0 and 65535")
+	}
+	if config.PublicQUICPort < 0 || config.PublicQUICPort > 65535 {
+		return nil, errors.New("public QUIC port must be between 0 and 65535")
+	}
+	if config.PublicQUICHost != "" {
+		// The hostname also appears in copyable shell commands.
+		config.PublicQUICHost, err = names.BaseDomain(config.PublicQUICHost)
+		if err != nil {
+			return nil, fmt.Errorf("invalid public QUIC host: %w", err)
+		}
 	}
 	if config.HTTPAddr == "" && config.HTTPSAddr == "" {
 		return nil, errors.New("at least one HTTP listener is required")
@@ -132,6 +151,9 @@ func newServer(config Config, checkOnly bool) (*Server, error) {
 		if !strings.Contains(config.BaseDomain, ".") {
 			return nil, errors.New("automatic ACME requires a fully qualified base domain such as example.com")
 		}
+		if _, suffix, _ := strings.Cut(config.quicHost(), "."); suffix != config.BaseDomain {
+			return nil, fmt.Errorf("public QUIC host %q is outside the automatic ACME wildcard *.%s", config.quicHost(), config.BaseDomain)
+		}
 		if config.ACMEEmail == "" {
 			return nil, errors.New("ACME account email is required when automatic ACME is enabled")
 		}
@@ -143,8 +165,19 @@ func newServer(config Config, checkOnly bool) (*Server, error) {
 		}
 	}
 	if config.TLSCert != "" {
-		if _, err := tlsutil.LoadManual(config.TLSCert, config.TLSKey); err != nil {
+		cert, err := tlsutil.LoadManual(config.TLSCert, config.TLSKey)
+		if err != nil {
 			return nil, fmt.Errorf("configure TLS certificate: %w", err)
+		}
+		if config.PublicQUICHost != "" || config.Portal.Mode != "" {
+			if err := cert.Leaf.VerifyHostname(config.quicHost()); err != nil {
+				return nil, fmt.Errorf("TLS certificate does not cover public QUIC host: %w", err)
+			}
+		}
+		if config.Portal.Mode != "" {
+			if err := cert.Leaf.VerifyHostname("www." + config.BaseDomain); err != nil {
+				return nil, fmt.Errorf("TLS certificate does not cover account portal: %w", err)
+			}
 		}
 	}
 	if config.Logger == nil {
@@ -189,6 +222,9 @@ func configureServer(config Config, database *store.Store, managedTokens int) (*
 			return nil, fmt.Errorf("configure admin listener: %w", err)
 		}
 		service.admin = handler.Routes()
+	}
+	if config.Portal.Mode != "" {
+		service.portal = newPortal(service)
 	}
 	return service, nil
 }
@@ -242,6 +278,9 @@ func (s *Server) Run(ctx context.Context) error {
 	defer stopMetrics()
 	s.metrics.sample(s.registry.count())
 	go s.sampleMetrics(metricsCtx)
+	if s.portal != nil {
+		go s.portal.run(metricsCtx)
+	}
 	if certificateSource.Generated() {
 		s.logger.Warn("using an ephemeral self-signed development certificate")
 	}
@@ -363,6 +402,31 @@ func (s *Server) acceptTunnels(ctx context.Context, listener *quic.Listener) err
 	}
 }
 
+func (c Config) quicHost() string {
+	if c.PublicQUICHost != "" {
+		return c.PublicQUICHost
+	}
+	return "relay." + c.BaseDomain
+}
+
+func (s *Server) isRelayDomain(domain string) bool {
+	// A nested DNS record can suppress wildcard resolution at its parent.
+	host := s.config.quicHost()
+	tunnel := domain + "." + s.config.BaseDomain
+	return host == tunnel || strings.HasSuffix(host, "."+tunnel)
+}
+
+func (s *Server) publicQUIC() string {
+	port := s.config.PublicQUICPort
+	if port == 0 {
+		port = s.config.PublicPort
+	}
+	if port == 0 {
+		port = 443
+	}
+	return fmt.Sprintf("%s:%d", s.config.quicHost(), port)
+}
+
 func (s *Server) publicURL(domain string) string {
 	url := "https://" + domain + "." + s.config.BaseDomain
 	if s.config.PublicPort != 0 && s.config.PublicPort != 443 {
@@ -415,7 +479,11 @@ func (s *Server) handleTunnel(ctx context.Context, conn *quic.Conn, handshakeDon
 
 	value, err := s.registerTunnel(handshake, conn, hello)
 	if err != nil {
-		if errors.Is(err, errAuthentication) || errors.Is(err, store.ErrDomainTaken) || errors.Is(err, errTemporaryDomain) {
+		if errors.Is(err, errCapacity) {
+			// A previous connection may still be waiting for its heartbeat timeout.
+			// Signal capacity separately from permanent handshake rejections.
+			_ = conn.CloseWithError(protocol.CapacityCode, err.Error())
+		} else if errors.Is(err, errAuthentication) || errors.Is(err, store.ErrDomainTaken) || errors.Is(err, errTemporaryDomain) || errors.Is(err, errRelayDomain) || errors.Is(err, errLimit) {
 			reject(err.Error())
 		} else {
 			s.logger.Warn("register tunnel", "error", err)
@@ -458,15 +526,26 @@ func (s *Server) handleTunnel(ctx context.Context, conn *quic.Conn, handshakeDon
 func (s *Server) registerTunnel(ctx context.Context, conn *quic.Conn, hello protocol.Hello) (*session, error) {
 	s.tokenMu.Lock()
 	defer s.tokenMu.Unlock()
+	domain := hello.Domain
+	if s.isRelayDomain(domain) {
+		return nil, errRelayDomain
+	}
+	tokenHash := hashToken(hello.Token)
+	owner := tokenHash
+	var usage *usage
 	valid, err := s.authenticate(ctx, hello.Token)
 	if err != nil {
 		return nil, err
 	}
 	if !valid {
-		return nil, errAuthentication
+		if s.portal == nil {
+			return nil, errAuthentication
+		}
+		owner, usage, err = s.portal.authorizeTunnel(ctx, tokenHash, domain)
+		if err != nil {
+			return nil, err
+		}
 	}
-	tokenHash := hashToken(hello.Token)
-	domain := hello.Domain
 	if domain == "" {
 		domain, err = s.allocateDomain(ctx)
 	} else {
@@ -480,7 +559,7 @@ func (s *Server) registerTunnel(ctx context.Context, conn *quic.Conn, hello prot
 				return nil, errTemporaryDomain
 			}
 		}
-		err = s.store.Reserve(ctx, domain, tokenHash)
+		err = s.store.Reserve(ctx, domain, owner)
 	}
 	if err != nil {
 		return nil, err
@@ -489,7 +568,7 @@ func (s *Server) registerTunnel(ctx context.Context, conn *quic.Conn, hello prot
 		return nil, err
 	}
 	value := &session{
-		domain: domain, tokenHash: tokenHash, remote: conn.RemoteAddr().String(),
+		domain: domain, tokenHash: tokenHash, owner: owner, usage: usage, remote: conn.RemoteAddr().String(),
 		connectedAt: time.Now().UTC(), conn: conn, reportsResponseSource: hello.ResponseSource,
 		supportsWebSocket: hello.WebSocket,
 	}
@@ -501,7 +580,7 @@ func (s *Server) registerTunnel(ctx context.Context, conn *quic.Conn, hello prot
 func (s *Server) allocateDomain(ctx context.Context) (string, error) {
 	for range 32 {
 		domain := names.RandomTemporary()
-		if s.registry.connected(domain) {
+		if s.isRelayDomain(domain) || s.registry.connected(domain) {
 			continue
 		}
 		reserved, err := s.store.HasReservation(ctx, domain)
@@ -535,6 +614,17 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/", s.proxy)
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("X-Robots-Tag", "noindex, nofollow")
+		if s.portal != nil && hostWithoutPort(request.Host) == "www."+s.config.BaseDomain {
+			if request.TLS == nil || !strings.EqualFold("https://"+request.Host, s.portal.origin) {
+				http.NotFound(writer, request)
+				return
+			}
+			controller := http.NewResponseController(writer)
+			_ = controller.SetReadDeadline(time.Now().Add(adminReadTimeout))
+			_ = controller.SetWriteDeadline(time.Now().Add(adminWriteTimeout))
+			s.portal.ServeHTTP(writer, request)
+			return
+		}
 		if strings.EqualFold(hostWithoutPort(request.Host), "admin."+s.config.BaseDomain) {
 			if request.TLS == nil || !s.config.AdminPublic {
 				http.NotFound(writer, request)
@@ -603,10 +693,29 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 		http.NotFound(writer, request)
 		return
 	}
+	started := time.Now()
+	result := admin.Request{Outcome: "relay"}
+	defer func() { s.history.record(value, started, request.Method, result) }()
+	// A visitor can disconnect before we attempt any response.
+	reject := func(message string, status int) {
+		result.Status = status
+		http.Error(writer, message, status)
+	}
+	if u := value.usage; u != nil {
+		if !u.acquire() {
+			s.metrics.otherResponses.Add(1)
+			s.metrics.limitedRequests.Add(1)
+			result.Outcome = "limited"
+			writer.Header().Set("Retry-After", "1")
+			reject("account request limit reached", http.StatusTooManyRequests)
+			return
+		}
+		defer u.release()
+	}
 	websocket := protocol.IsWebSocketRequest(request)
 	if len(request.Header.Values("Upgrade")) > 0 && !websocket {
 		s.metrics.otherResponses.Add(1)
-		http.Error(writer, "expected an HTTP/1.1 WebSocket upgrade without a request body", http.StatusNotImplemented)
+		reject("expected an HTTP/1.1 WebSocket upgrade without a request body", http.StatusNotImplemented)
 		return
 	}
 	streamCtx, cancel := context.WithTimeout(request.Context(), 15*time.Second)
@@ -614,19 +723,21 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 	cancel()
 	if err != nil {
 		if request.Context().Err() != nil {
+			result.Outcome = "canceled"
 			return
 		}
 		if errors.Is(err, errWebSocketUnsupported) {
 			s.metrics.otherResponses.Add(1)
-			http.Error(writer, err.Error(), http.StatusNotImplemented)
+			reject(err.Error(), http.StatusNotImplemented)
 			return
 		}
 		s.metrics.failedRequests.Add(1)
 		if value.conn.Context().Err() != nil {
 			writer.Header().Set("Cache-Control", "no-store")
+			result.Status = 404
 			http.NotFound(writer, request)
 		} else {
-			http.Error(writer, "could not open tunnel stream", http.StatusBadGateway)
+			reject("could not open tunnel stream", http.StatusBadGateway)
 		}
 		return
 	}
@@ -652,7 +763,9 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 		if err := outgoing.Write(stream); err != nil {
 			if request.Context().Err() == nil {
 				s.metrics.failedRequests.Add(1)
-				http.Error(writer, "tunnel request failed", http.StatusBadGateway)
+				reject("tunnel request failed", http.StatusBadGateway)
+			} else {
+				result.Outcome = "canceled"
 			}
 			return
 		}
@@ -672,18 +785,19 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 	if err != nil {
 		stream.CancelRead(3)
 		if request.Context().Err() != nil {
+			result.Outcome = "canceled"
 			return
 		}
 		s.metrics.failedRequests.Add(1)
 		s.logger.Debug("tunnel response failed", "domain", domain, "error", err)
-		http.Error(writer, "tunnel response failed", http.StatusBadGateway)
+		reject("tunnel response failed", http.StatusBadGateway)
 		return
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusSwitchingProtocols && (!websocket || !originResponse || !protocol.IsWebSocketUpgrade(response.Header)) {
 		stream.CancelRead(3)
 		s.metrics.failedRequests.Add(1)
-		http.Error(writer, "unexpected protocol switch", http.StatusBadGateway)
+		reject("unexpected protocol switch", http.StatusBadGateway)
 		return
 	}
 	// The relay controls indexing for public tunnel URLs.
@@ -693,30 +807,42 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 	if response.StatusCode == http.StatusSwitchingProtocols {
 		// After hijacking, the socket signals disconnects directly to the bridge.
 		stopOnCancel()
-		s.serveWebSocket(writer, value.conn.Context(), stream, response.Body)
+		s.serveWebSocket(writer, value, stream, response.Body, &result)
 		return
 	}
+	result.Status = response.StatusCode
 	writer.WriteHeader(response.StatusCode)
-	destination := &publicResponseWriter{Writer: writer}
+	destination := &publicResponseWriter{Writer: writer, usage: value.usage, ctx: request.Context()}
 	mediaType, _, _ := strings.Cut(response.Header.Get("Content-Type"), ";")
 	if strings.EqualFold(strings.TrimSpace(mediaType), "text/event-stream") {
 		if err := controller.Flush(); err != nil {
 			stream.CancelRead(3)
+			result.Outcome = "canceled"
 			return
 		}
 		destination.flush = controller.Flush
 	}
 	written, err := io.Copy(destination, response.Body)
+	result.Bytes = written
 	s.metrics.responseBytes.Add(uint64(written))
 	if err != nil {
 		stream.CancelRead(3)
 		if destination.err != nil || request.Context().Err() != nil {
+			result.Outcome = "canceled"
 			return
 		}
 		s.metrics.failedRequests.Add(1)
 		s.logger.Debug("tunnel response ended early", "domain", domain, "error", err)
 		// The status has already been sent. Abort so the visitor detects the truncated response.
 		panic(http.ErrAbortHandler)
+	}
+	switch {
+	case !value.reportsResponseSource:
+		result.Outcome = "unknown"
+	case originResponse:
+		result.Outcome = "upstream"
+	default:
+		result.Outcome = "client"
 	}
 	if originResponse {
 		s.metrics.originResponses.Add(1)
@@ -725,24 +851,33 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 	}
 }
 
-func (s *Server) serveWebSocket(writer http.ResponseWriter, session context.Context, stream *quic.Stream, frames io.Reader) {
+func (s *Server) serveWebSocket(writer http.ResponseWriter, value *session, stream *quic.Stream, frames io.Reader, result *admin.Request) {
+	session := value.conn.Context()
 	header := writer.Header()
 	conn, buffered, err := http.NewResponseController(writer).Hijack()
 	if err != nil {
 		s.metrics.failedRequests.Add(1)
-		http.Error(writer, "could not upgrade connection", http.StatusBadGateway)
+		result.Status = http.StatusBadGateway
+		http.Error(writer, "could not upgrade connection", result.Status)
 		return
 	}
 	defer conn.Close()
-	if err := writeWebSocketHandshake(session, conn, buffered.Writer, header); err != nil {
+	if err := writeWebSocketHandshake(session, conn, buffered.Writer, header, result); err != nil {
+		if result.Outcome == "relay" {
+			s.metrics.failedRequests.Add(1)
+		}
 		return
 	}
 	s.metrics.originResponses.Add(1)
-	socket := &publicWebSocket{Reader: buffered.Reader, WriteCloser: conn, metrics: s.metrics}
+	result.Outcome = "upstream"
+	ctx, cancel := context.WithCancel(session)
+	defer cancel()
+	socket := &publicWebSocket{ctx: ctx, cancel: cancel, usage: value.usage, Reader: buffered.Reader, WriteCloser: conn, metrics: s.metrics}
 	protocol.BridgeWebSocket(session, stream, frames, socket)
+	result.Bytes = socket.written
 }
 
-func writeWebSocketHandshake(session context.Context, conn net.Conn, writer *bufio.Writer, header http.Header) error {
+func writeWebSocketHandshake(session context.Context, conn net.Conn, writer *bufio.Writer, header http.Header, result *admin.Request) error {
 	// Hijacked connections are no longer covered by http.Server.Shutdown.
 	stop := context.AfterFunc(session, func() { _ = conn.Close() })
 	defer stop()
@@ -750,23 +885,65 @@ func writeWebSocketHandshake(session context.Context, conn net.Conn, writer *buf
 		return err
 	}
 	setWebSocketHeaders(header)
-	if err := protocol.WriteWebSocketResponse(writer, header); err != nil {
-		return err
+	result.Status = http.StatusSwitchingProtocols
+	err := protocol.WriteWebSocketResponse(writer, header)
+	if err == nil {
+		err = writer.Flush()
 	}
-	if err := writer.Flush(); err != nil {
+	if err != nil {
+		// A stopped tunnel also closes the socket to interrupt a blocked write.
+		if session.Err() == nil {
+			result.Outcome = "canceled"
+		}
 		return err
 	}
 	return conn.SetWriteDeadline(time.Time{})
 }
 
 type publicWebSocket struct {
+	pacingMu    sync.Mutex
+	pacingStart time.Time
+	paced       time.Duration
+	ctx         context.Context
+	cancel      context.CancelFunc
+	usage       *usage
+	written     int64
 	io.Reader
 	io.WriteCloser
 	metrics *metrics
 }
 
+func (socket *publicWebSocket) Close() error {
+	socket.cancel()
+	return socket.WriteCloser.Close()
+}
+
+// PacingTime includes an in-progress wait when a QUIC FIN arrives.
+func (socket *publicWebSocket) PacingTime() time.Duration {
+	socket.pacingMu.Lock()
+	defer socket.pacingMu.Unlock()
+	if socket.pacingStart.IsZero() {
+		return socket.paced
+	}
+	return socket.paced + time.Since(socket.pacingStart)
+}
+
 func (socket *publicWebSocket) Write(data []byte) (int, error) {
+	if socket.usage != nil {
+		socket.pacingMu.Lock()
+		socket.pacingStart = time.Now()
+		socket.pacingMu.Unlock()
+		err := socket.usage.pace(socket.ctx, len(data))
+		socket.pacingMu.Lock()
+		socket.paced += time.Since(socket.pacingStart)
+		socket.pacingStart = time.Time{}
+		socket.pacingMu.Unlock()
+		if err != nil {
+			return 0, err
+		}
+	}
 	n, err := socket.WriteCloser.Write(data)
+	socket.written += int64(n)
 	socket.metrics.responseBytes.Add(uint64(n))
 	return n, err
 }
@@ -806,12 +983,18 @@ func readTunnelResponse(stream io.Reader, request *http.Request, reportsResponse
 }
 
 type publicResponseWriter struct {
+	ctx   context.Context
+	usage *usage
 	io.Writer
 	flush func() error
 	err   error
 }
 
 func (w *publicResponseWriter) Write(data []byte) (int, error) {
+	if err := w.usage.pace(w.ctx, len(data)); err != nil {
+		w.err = err
+		return 0, err
+	}
 	n, err := w.Writer.Write(data)
 	if err == nil && w.flush != nil {
 		err = w.flush()

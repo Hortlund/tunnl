@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -19,6 +20,7 @@ type Store struct {
 }
 
 type ClientToken struct {
+	Hash       string `json:"-"`
 	ID         string
 	Label      string
 	Prefix     string
@@ -35,6 +37,7 @@ type DNSConfig struct {
 
 type Reservation struct {
 	Domain   string
+	Revision string
 	LastSeen time.Time
 }
 
@@ -124,6 +127,20 @@ var schemaMigrations = []string{`
 			target TEXT NOT NULL,
 			updated_at INTEGER NOT NULL
 		);
+`, accountSchema, `
+ALTER TABLE accounts ADD COLUMN subscription TEXT NOT NULL DEFAULT '';
+ALTER TABLE accounts ADD COLUMN paid_through INTEGER NOT NULL DEFAULT 0;
+`, `
+ALTER TABLE accounts ADD COLUMN checkout_attempt INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE accounts RENAME COLUMN checked TO next_check;
+`, `
+ALTER TABLE accounts ADD COLUMN customer_attempt INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE accounts ADD COLUMN customer_email TEXT NOT NULL DEFAULT '';
+`, `
+ALTER TABLE accounts ADD COLUMN customer_pending INTEGER NOT NULL DEFAULT 0;
+`, `
+ALTER TABLE domain_reservations ADD COLUMN revision TEXT NOT NULL DEFAULT '';
+UPDATE domain_reservations SET revision=lower(hex(randomblob(16)));
 `}
 
 func migrate(ctx context.Context, db *sql.DB, migrations []string, finish func(*sql.Conn) error) error {
@@ -172,8 +189,16 @@ func (s *Store) Reserve(ctx context.Context, domain, tokenHash string) error {
 	err = tx.QueryRowContext(ctx, "SELECT token_hash FROM domain_reservations WHERE domain = ?", domain).Scan(&owner)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		if _, err = tx.ExecContext(ctx, `INSERT INTO domain_reservations(domain, token_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?)`, domain, tokenHash, now, now); err != nil {
+		// A new claim needs a fresh revision even if the same owner reclaims
+		// the name in the same second. Reconnects keep the original revision.
+		if _, err = tx.ExecContext(ctx, `INSERT INTO domain_reservations(domain, token_hash, created_at, last_seen_at, revision)
+			VALUES (?, ?, ?, ?, lower(hex(randomblob(16))))`, domain, tokenHash, now, now); err != nil {
 			return err
+		}
+		if id, ok := strings.CutPrefix(tokenHash, "account:"); ok {
+			if err = audit(ctx, tx, id, "reserve", domain); err != nil {
+				return err
+			}
 		}
 	case err != nil:
 		return err
@@ -188,8 +213,17 @@ func (s *Store) Reserve(ctx context.Context, domain, tokenHash string) error {
 }
 
 func (s *Store) Reservations(ctx context.Context, prefix string) ([]Reservation, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT domain, last_seen_at FROM domain_reservations
+	return s.queryReservations(ctx, `SELECT domain, last_seen_at, revision FROM domain_reservations
 		WHERE domain >= ? AND domain < ? ORDER BY domain LIMIT 100`, prefix, prefix+"{")
+}
+
+func (s *Store) OwnedReservations(ctx context.Context, owner string) ([]Reservation, error) {
+	return s.queryReservations(ctx, `SELECT domain, last_seen_at, revision FROM domain_reservations
+		WHERE token_hash = ? ORDER BY domain`, owner)
+}
+
+func (s *Store) queryReservations(ctx context.Context, query string, args ...any) ([]Reservation, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +232,7 @@ func (s *Store) Reservations(ctx context.Context, prefix string) ([]Reservation,
 	for rows.Next() {
 		var value Reservation
 		var lastSeen int64
-		if err := rows.Scan(&value.Domain, &lastSeen); err != nil {
+		if err := rows.Scan(&value.Domain, &lastSeen, &value.Revision); err != nil {
 			return nil, err
 		}
 		value.LastSeen = time.Unix(lastSeen, 0).UTC()
@@ -207,13 +241,9 @@ func (s *Store) Reservations(ctx context.Context, prefix string) ([]Reservation,
 	return reservations, rows.Err()
 }
 
-func (s *Store) ReleaseReservation(ctx context.Context, domain string) (bool, error) {
-	result, err := s.db.ExecContext(ctx, "DELETE FROM domain_reservations WHERE domain = ?", domain)
-	if err != nil {
-		return false, err
-	}
-	deleted, err := result.RowsAffected()
-	return deleted == 1, err
+func (s *Store) ReleaseReservation(ctx context.Context, domain, revision string) (bool, error) {
+	return changed(s.change(ctx, "admin", "release", domain,
+		"DELETE FROM domain_reservations WHERE domain = ? AND revision = ? AND revision <> ''", domain, revision))
 }
 
 func (s *Store) HasReservation(ctx context.Context, domain string) (bool, error) {
@@ -229,8 +259,7 @@ func (s *Store) CountReservations(ctx context.Context) (int, error) {
 }
 
 func (s *Store) CreateClientToken(ctx context.Context, id, label, tokenHash, prefix string) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO client_tokens(id, label, token_hash, prefix, created_at) VALUES (?, ?, ?, ?, ?)`, id, label, tokenHash, prefix, time.Now().Unix())
-	return err
+	return s.change(ctx, "admin", "create", id, `INSERT INTO client_tokens(id, label, token_hash, prefix, created_at) VALUES (?, ?, ?, ?, ?)`, id, label, tokenHash, prefix, time.Now().Unix())
 }
 
 func (s *Store) AuthenticateClientToken(ctx context.Context, tokenHash string) (bool, error) {
@@ -243,7 +272,7 @@ func (s *Store) AuthenticateClientToken(ctx context.Context, tokenHash string) (
 }
 
 func (s *Store) ListClientTokens(ctx context.Context) ([]ClientToken, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id, label, prefix, created_at, last_used_at FROM client_tokens ORDER BY created_at DESC")
+	rows, err := s.db.QueryContext(ctx, "SELECT id, label, prefix, created_at, last_used_at, token_hash FROM client_tokens ORDER BY created_at DESC")
 	if err != nil {
 		return nil, err
 	}
@@ -253,7 +282,7 @@ func (s *Store) ListClientTokens(ctx context.Context) ([]ClientToken, error) {
 		var token ClientToken
 		var createdAt int64
 		var lastUsedAt sql.NullInt64
-		if err := rows.Scan(&token.ID, &token.Label, &token.Prefix, &createdAt, &lastUsedAt); err != nil {
+		if err := rows.Scan(&token.ID, &token.Label, &token.Prefix, &createdAt, &lastUsedAt, &token.Hash); err != nil {
 			return nil, err
 		}
 		token.CreatedAt = time.Unix(createdAt, 0).UTC()
@@ -267,12 +296,7 @@ func (s *Store) ListClientTokens(ctx context.Context) ([]ClientToken, error) {
 }
 
 func (s *Store) DeleteClientToken(ctx context.Context, id string) (bool, error) {
-	result, err := s.db.ExecContext(ctx, "DELETE FROM client_tokens WHERE id = ?", id)
-	if err != nil {
-		return false, err
-	}
-	deleted, err := result.RowsAffected()
-	return deleted == 1, err
+	return changed(s.change(ctx, "admin", "revoke", id, "DELETE FROM client_tokens WHERE id = ?", id))
 }
 
 func (s *Store) ClientTokenHash(ctx context.Context, id string) (string, error) {

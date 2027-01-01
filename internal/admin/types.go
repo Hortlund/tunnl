@@ -5,26 +5,38 @@ import (
 	"time"
 )
 
+var ErrTokenNotFound = errors.New("managed token was not found")
+var ErrStaleToken = errors.New("credential changed, review the impact and try again")
+var ErrBootstrapConflict = errors.New("remove this token from the relay's bootstrap credentials (TUNNL_AUTH_TOKENS or TUNNL_AUTH_TOKEN) and restart the relay before rotating it")
+var ErrStaleTunnel = errors.New("tunnel connection changed, refresh and try again")
 var ErrStaleDNSPlan = errors.New("DNS settings or Cloudflare records changed. Preview again before applying records")
 var ErrStaleDNSConfig = errors.New("DNS settings changed on the relay")
 
+type Counters struct {
+	ActiveTunnels    int    `json:"active_tunnels"`
+	TotalConnections uint64 `json:"total_connections"`
+	TotalRequests    uint64 `json:"total_requests"`
+	FailedRequests   uint64 `json:"failed_requests"`
+	ResponseBytes    uint64 `json:"response_bytes"`
+	BillingFailures  uint64 `json:"billing_failures"`
+	LimitedRequests  uint64 `json:"limited_requests"`
+}
+
 type Status struct {
-	Version          string            `json:"version"`
-	StartedAt        time.Time         `json:"started_at"`
-	UptimeSeconds    int64             `json:"uptime_seconds"`
-	BaseDomain       string            `json:"base_domain"`
-	PublicPort       int               `json:"public_port"`
-	ActiveTunnels    int               `json:"active_tunnels"`
-	Reservations     int               `json:"reservations"`
-	ManagedTokens    int               `json:"managed_tokens"`
-	BootstrapTokens  int               `json:"bootstrap_tokens"`
-	TotalConnections uint64            `json:"total_connections"`
-	TotalRequests    uint64            `json:"total_requests"`
-	FailedRequests   uint64            `json:"failed_requests"`
-	ResponseBytes    uint64            `json:"response_bytes"`
-	System           SystemStatus      `json:"system"`
-	Certificate      CertificateStatus `json:"certificate"`
-	Tunnels          []Tunnel          `json:"tunnels"`
+	Counters
+	Version         string            `json:"version"`
+	StartedAt       time.Time         `json:"started_at"`
+	UptimeSeconds   int64             `json:"uptime_seconds"`
+	BaseDomain      string            `json:"base_domain"`
+	PublicPort      int               `json:"public_port"`
+	PublicQUIC      string            `json:"public_quic"`
+	DNSOnlyHosts    []string          `json:"dns_only_hosts"`
+	Reservations    int               `json:"reservations"`
+	ManagedTokens   int               `json:"managed_tokens"`
+	BootstrapTokens int               `json:"bootstrap_tokens"`
+	System          SystemStatus      `json:"system"`
+	Certificate     CertificateStatus `json:"certificate"`
+	Tunnels         []Tunnel          `json:"tunnels"`
 }
 
 type SystemStatus struct {
@@ -79,6 +91,7 @@ type MetricSample struct {
 }
 
 type Tunnel struct {
+	AccountID   string    `json:"account_id,omitempty"`
 	Domain      string    `json:"domain"`
 	URL         string    `json:"url"`
 	Remote      string    `json:"remote"`
@@ -86,6 +99,7 @@ type Tunnel struct {
 }
 
 type Token struct {
+	Revision   string     `json:"revision"`
 	ID         string     `json:"id"`
 	Label      string     `json:"label"`
 	Prefix     string     `json:"prefix"`
@@ -131,10 +145,26 @@ type DNSReconcileRequest struct {
 
 type Reservation struct {
 	Domain    string    `json:"domain"`
+	Revision  string    `json:"revision"`
 	LastSeen  time.Time `json:"last_seen_at"`
 	Connected bool      `json:"connected"`
 }
 
 type OperationResult struct {
 	Message string `json:"message"`
+}
+
+type Request struct {
+	At         time.Time `json:"at"`
+	Method     string    `json:"method"`
+	Status     int       `json:"status,omitempty"`
+	Outcome    string    `json:"outcome"`
+	DurationMS int64     `json:"duration_ms"`
+	Bytes      int64     `json:"response_bytes"`
+}
+
+type Impact struct {
+	Revision string   `json:"revision"`
+	Active   []string `json:"active"`
+	Reserved []string `json:"reserved"`
 }

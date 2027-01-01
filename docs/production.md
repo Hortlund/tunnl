@@ -6,6 +6,8 @@ Use Docker Engine 28.0 or later and the Docker Compose plugin. Basic startup req
 
 Keep the Compose project and its `tunnl-data` volume together. The volume holds the SQLite database, including reservations and managed tokens, and the ACME account and certificate files.
 
+For an optional customer portal, see [Host an account portal](hosting.md). The same volume holds account identities, token hashes and audit events. When upgrading an older Compose installation, [update the environment and UDP port mappings](hosting.md#upgrade-an-existing-compose-installation) before enabling accounts or a custom QUIC endpoint.
+
 ## Guided install on a fresh server
 
 Add the DNS records and open the firewall ports in the next section, then run the installer as root. It prompts for the base domain, Let’s Encrypt email, and scoped Cloudflare API token.
@@ -28,7 +30,7 @@ Choose a domain you control for public tunnels. The examples use `example.com` a
 | `*.example.com` | `A` or `AAAA` | Server IP | Proxied or DNS only |
 | `relay.example.com` | `A` or `AAAA` | Server IP | DNS only |
 
-Publish an address family only after confirming the server is reachable on it. Keep the relay DNS-only so clients can connect directly over QUIC. Open TCP 443 and UDP 443. TCP 80 provides optional plain HTTP and can be blocked at the external firewall. Keep the admin port off the public firewall. [Cloudflare proxy status](https://developers.cloudflare.com/dns/proxy-status/)
+Publish an address family only after confirming the server is reachable on it. Keep the relay DNS-only so clients can connect directly over QUIC. Open TCP 443 and UDP 443 for the default configuration. If the public QUIC port differs, open that UDP port and set `TUNNL_PUBLIC_QUIC_PORT` in Compose. For native installations, advertise the external endpoint with `--public-quic-host` and `--public-quic-port` and bind the local listener with `--quic-addr`. TCP 80 provides optional plain HTTP and can be blocked at the external firewall. Keep the admin port off the public firewall. [Cloudflare proxy status](https://developers.cloudflare.com/dns/proxy-status/)
 
 For a proxied wildcard, use Full (strict) encryption to the origin and verify Cloudflare serves a certificate for the wildcard's depth. A nested wildcard such as `*.tunnel.example.com` may need additional edge certificate coverage. This is separate from the origin wildcard certificate that `tunnld` presents. [Cloudflare wildcard DNS](https://developers.cloudflare.com/dns/manage-dns-records/reference/wildcard-dns-records/) · [Full (strict)](https://developers.cloudflare.com/ssl/origin-configuration/ssl-modes/full-strict/)
 
@@ -93,7 +95,7 @@ docker compose exec tunnld /usr/local/bin/tunnld admin status
 docker compose exec tunnld /usr/local/bin/tunnld admin tokens create --label smoke-test
 ```
 
-To provision address records through Cloudflare, save the zone and server IP using the UI or `tunnld admin dns set --provider cloudflare --zone example.com --target 203.0.113.10`. Preview the changes with `tunnld admin dns plan`, then pass the printed revision to `tunnld admin dns reconcile --revision REVISION_FROM_PLAN`. Get a new preview if the saved settings or Cloudflare records change. Each run manages the selected address family and checks that every relay address record will remain DNS-only.
+To provision address records through Cloudflare, save the zone and server IP using the UI or `tunnld admin dns set --provider cloudflare --zone example.com --target 203.0.113.10`. Preview the changes with `tunnld admin dns plan`, then pass the printed revision to `tunnld admin dns reconcile --revision REVISION_FROM_PLAN`. Get a new preview if the saved settings or Cloudflare records change. Each run manages the selected address family. The configured QUIC host and the account portal (when enabled) need DNS-only records in both address families you publish. Set up any host marked `manual` in its own zone.
 
 On a client machine, start a local HTTP service and connect using the managed token. Use a fresh domain label if an older test reserved the name for another token.
 
@@ -125,7 +127,7 @@ tunnl --server relay.stage.example.com:443 --port 3001 --domain smoke-test \
 curl --cacert /path/to/staging-roots.pem -fsS https://smoke-test.stage.example.com/
 ```
 
-If staging and production share a host, assign staging different `TUNNL_HTTP_PORT`, `TUNNL_PUBLIC_PORT`, and `TUNNL_ADMIN_PORT` values. Use the staging public port in both commands. Set `TUNNL_ACME_STAGING=false` in the production project. For a manual certificate from a private CA, use that CA bundle for both checks against your DNS-only deployment.
+If staging and production share a host, assign staging different `TUNNL_HTTP_PORT`, `TUNNL_PUBLIC_PORT`, and `TUNNL_ADMIN_PORT` values. Use the staging HTTPS port for browser URLs and its public QUIC endpoint for client commands. If `TUNNL_PUBLIC_QUIC_PORT` is set, give staging its own UDP port too. Set `TUNNL_ACME_STAGING=false` in the production project. For a manual certificate from a private CA, use that CA bundle for both checks against your DNS-only deployment.
 
 ### Local release checks
 

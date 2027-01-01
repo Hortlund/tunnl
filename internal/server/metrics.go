@@ -16,6 +16,8 @@ const (
 )
 
 type metrics struct {
+	billingFailures  atomic.Uint64
+	limitedRequests  atomic.Uint64
 	startedAt        time.Time
 	totalConnections atomic.Uint64
 	totalRequests    atomic.Uint64

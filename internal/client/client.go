@@ -56,6 +56,7 @@ type RequestLog struct {
 
 const localWarningInterval = time.Minute
 
+var ErrCapacity = errors.New("account tunnel limit reached")
 var ErrRejected = errors.New("relay rejected tunnel")
 var ErrReplaced = errors.New("tunnel replaced by a newer connection")
 
@@ -214,6 +215,8 @@ func (c *Client) Run(ctx context.Context) error {
 		var applicationError *quic.ApplicationError
 		if errors.As(err, &applicationError) && applicationError.Remote {
 			switch applicationError.ErrorCode {
+			case protocol.CapacityCode:
+				return ErrCapacity
 			case protocol.RejectedCode:
 				return c.relayRejection(applicationError.ErrorMessage, migrating)
 			case protocol.ReplacedCode:

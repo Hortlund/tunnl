@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/Hortlund/tunnl/internal/store"
 )
 
 type Client struct {
@@ -57,8 +59,8 @@ func (c *Client) CreateToken(ctx context.Context, label string) (CreatedToken, e
 	return result, err
 }
 
-func (c *Client) RevokeToken(ctx context.Context, id string) error {
-	return c.do(ctx, http.MethodDelete, "/api/v1/tokens/"+url.PathEscape(id), nil, nil)
+func (c *Client) RevokeToken(ctx context.Context, id, revision string) error {
+	return c.do(ctx, http.MethodDelete, "/api/v1/tokens/"+url.PathEscape(id)+"?revision="+url.QueryEscape(revision), nil, nil)
 }
 
 func (c *Client) Reservations(ctx context.Context, prefix string) ([]Reservation, error) {
@@ -67,8 +69,8 @@ func (c *Client) Reservations(ctx context.Context, prefix string) ([]Reservation
 	return result, err
 }
 
-func (c *Client) ReleaseReservation(ctx context.Context, domain string) error {
-	return c.do(ctx, http.MethodDelete, "/api/v1/reservations/"+url.PathEscape(domain), nil, nil)
+func (c *Client) ReleaseReservation(ctx context.Context, domain, revision string) error {
+	return c.do(ctx, http.MethodDelete, "/api/v1/reservations/"+url.PathEscape(domain)+"?revision="+url.QueryEscape(revision), nil, nil)
 }
 
 func (c *Client) DNS(ctx context.Context) (DNSConfig, error) {
@@ -135,4 +137,42 @@ func (c *Client) do(ctx context.Context, method, path string, body, result any) 
 		return fmt.Errorf("decode admin response: %w", err)
 	}
 	return nil
+}
+
+func (c *Client) Requests(ctx context.Context, domain string) ([]Request, error) {
+	var result []Request
+	err := c.do(ctx, http.MethodGet, "/api/v1/tunnels/"+url.PathEscape(domain)+"/requests", nil, &result)
+	return result, err
+}
+
+func (c *Client) Impact(ctx context.Context, id string) (Impact, error) {
+	var result Impact
+	err := c.do(ctx, http.MethodGet, "/api/v1/tokens/"+url.PathEscape(id)+"/impact", nil, &result)
+	return result, err
+}
+
+func (c *Client) RotateToken(ctx context.Context, id, revision string) (CreatedToken, error) {
+	var result CreatedToken
+	err := c.do(ctx, http.MethodPost, "/api/v1/tokens/"+url.PathEscape(id)+"/rotate?revision="+url.QueryEscape(revision), nil, &result)
+	return result, err
+}
+
+func (c *Client) Accounts(ctx context.Context, after string) ([]store.Account, error) {
+	var result []store.Account
+	err := c.do(ctx, http.MethodGet, "/api/v1/accounts?after="+url.QueryEscape(after), nil, &result)
+	return result, err
+}
+
+func (c *Client) Suspend(ctx context.Context, id string, suspend bool) error {
+	action := "resume"
+	if suspend {
+		action = "suspend"
+	}
+	return c.do(ctx, http.MethodPost, "/api/v1/accounts/"+url.PathEscape(id)+"/"+action, nil, nil)
+}
+
+func (c *Client) Audit(ctx context.Context) ([]store.Event, error) {
+	var result []store.Event
+	err := c.do(ctx, http.MethodGet, "/api/v1/audit", nil, &result)
+	return result, err
 }

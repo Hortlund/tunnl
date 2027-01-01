@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +24,11 @@ func TestCloudflareReconcileCreatesManagedRecords(t *testing.T) {
 		case request.Method == http.MethodGet && request.URL.Path == "/zones":
 			writeCloudflareJSON(writer, map[string]any{"success": true, "result": []map[string]string{{"id": "zone-id", "name": "tunnl.at"}}})
 		case request.Method == http.MethodGet && request.URL.Path == "/zones/zone-id/dns_records":
+			switch name := request.URL.Query().Get("name.exact"); name {
+			case "*.tunnl.at", "edge.tunnl.at", "www.tunnl.at":
+			default:
+				t.Errorf("unexpected lookup for %q", name)
+			}
 			writeCloudflareJSON(writer, map[string]any{"success": true, "result": []any{}})
 		case request.Method == http.MethodPost && request.URL.Path == "/zones/zone-id/dns_records":
 			var body map[string]any
@@ -41,7 +45,7 @@ func TestCloudflareReconcileCreatesManagedRecords(t *testing.T) {
 		}
 	}))
 	defer api.Close()
-	provider := NewCloudflare("secret")
+	provider := NewCloudflare("secret", []string{"edge.tunnl.at", "www.tunnl.at"})
 	provider.baseURL = api.URL
 	provider.client = api.Client()
 	ctx := context.Background()
@@ -49,18 +53,32 @@ func TestCloudflareReconcileCreatesManagedRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(plan.Changes) != 3 || !plan.Changes[0].Proxied || plan.Changes[1].Proxied || plan.Changes[2].Proxied {
+		t.Fatal("only the wildcard should be proxied", plan.Changes)
+	}
+	provider.directHosts = []string{"edge.othertunnl.at", "www.tunnl.at"}
+	if err := provider.Reconcile(ctx, "tunnl.at", "tunnl.at", "203.0.113.10", plan.Revision); !errors.Is(err, ErrStalePlan) {
+		t.Fatal("changed relay host must invalidate the plan", err)
+	}
+	external, err := provider.Plan(ctx, "tunnl.at", "tunnl.at", "203.0.113.10")
+	if err != nil || len(external.Changes) != 3 || external.Changes[1].Name != "edge.othertunnl.at" || external.Changes[1].Action != "manual" {
+		t.Fatal("missing manual DNS instruction", external.Changes, err)
+	}
+	if err := provider.Reconcile(ctx, "tunnl.at", "tunnl.at", "203.0.113.10", external.Revision); err != nil {
+		t.Fatal(err)
+	}
+	provider.directHosts = []string{"edge.tunnl.at", "www.tunnl.at"}
 	if err := provider.Reconcile(ctx, "tunnl.at", "tunnl.at", "203.0.113.10", plan.Revision); err != nil {
 		t.Fatal(err)
 	}
-	if len(created) != 2 {
-		t.Fatalf("created %d records, want 2", len(created))
+	want := []string{"*.tunnl.at", "www.tunnl.at", "*.tunnl.at", "edge.tunnl.at", "www.tunnl.at"}
+	if len(created) != len(want) {
+		t.Fatalf("created %d records, want %d", len(created), len(want))
 	}
-	names := []string{created[0]["name"].(string), created[1]["name"].(string)}
-	sort.Strings(names)
-	if strings.Join(names, ",") != "*.tunnl.at,relay.tunnl.at" {
-		t.Fatalf("record names = %v", names)
-	}
-	for _, record := range created {
+	for i, record := range created {
+		if record["name"] != want[i] || record["proxied"] != (want[i] == "*.tunnl.at") {
+			t.Fatalf("wrong host or proxy setting for %s: %v", want[i], record)
+		}
 		if record["content"] != "203.0.113.10" || record["type"] != "A" || record["comment"] != managedComment {
 			t.Fatalf("record = %#v", record)
 		}
@@ -80,7 +98,7 @@ func TestCloudflareReconcileRefusesUnmanagedRecord(t *testing.T) {
 		}
 	}))
 	defer api.Close()
-	provider := NewCloudflare("secret")
+	provider := NewCloudflare("secret", []string{"relay.tunnl.at"})
 	provider.baseURL = api.URL
 	provider.client = api.Client()
 	err := provider.Reconcile(context.Background(), "tunnl.at", "tunnl.at", "203.0.113.10", "stale")
@@ -89,7 +107,7 @@ func TestCloudflareReconcileRefusesUnmanagedRecord(t *testing.T) {
 	}
 }
 
-func TestCloudflareChecksBothNamesBeforeWriting(t *testing.T) {
+func TestCloudflareChecksAllNamesBeforeWriting(t *testing.T) {
 	t.Parallel()
 	api := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodGet {
@@ -100,13 +118,13 @@ func TestCloudflareChecksBothNamesBeforeWriting(t *testing.T) {
 		var result any = []any{}
 		if request.URL.Path == "/zones" {
 			result = []map[string]string{{"id": "zone-id", "name": "tunnl.at"}}
-		} else if request.URL.Query().Get("name.exact") == "relay.tunnl.at" {
-			result = []map[string]string{{"id": "relay", "name": "relay.tunnl.at", "type": "CNAME"}}
+		} else if request.URL.Query().Get("name.exact") == "www.tunnl.at" {
+			result = []map[string]string{{"id": "portal", "name": "www.tunnl.at", "type": "CNAME"}}
 		}
 		writeCloudflareJSON(writer, map[string]any{"success": true, "result": result})
 	}))
 	defer api.Close()
-	provider := NewCloudflare("test")
+	provider := NewCloudflare("test", []string{"relay.tunnl.at", "www.tunnl.at"})
 	provider.baseURL = api.URL
 	provider.client = api.Client()
 	for _, operation := range []func() error{
@@ -118,8 +136,8 @@ func TestCloudflareChecksBothNamesBeforeWriting(t *testing.T) {
 			return provider.Reconcile(context.Background(), "tunnl.at", "tunnl.at", "203.0.113.10", "stale")
 		},
 	} {
-		if err := operation(); err == nil || !strings.Contains(err.Error(), "CNAME record for relay.tunnl.at") {
-			t.Fatalf("expected the relay conflict, got %v", err)
+		if err := operation(); err == nil || !strings.Contains(err.Error(), "CNAME record for www.tunnl.at") {
+			t.Fatalf("expected the portal conflict, got %v", err)
 		}
 	}
 }
@@ -152,11 +170,11 @@ func TestCloudflareDetectsProxiedRelayInOtherAddressFamily(t *testing.T) {
 				writeCloudflareJSON(writer, map[string]any{"success": true, "result": result})
 			}))
 			defer api.Close()
-			provider := NewCloudflare("test")
+			provider := NewCloudflare("test", []string{"relay.tunnl.at"})
 			provider.baseURL = api.URL
 			provider.client = api.Client()
 			ctx := context.Background()
-			want := "proxied " + test.otherType + " record for relay.tunnl.at prevents direct QUIC"
+			want := "proxied " + test.otherType + " record for relay.tunnl.at prevents direct access"
 			if _, err := provider.Plan(ctx, "tunnl.at", "tunnl.at", test.target); err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("plan returned %v, want %s", err, want)
 			}
@@ -199,7 +217,7 @@ func TestCloudflareReconcileRequiresReviewedRecords(t *testing.T) {
 		writeCloudflareJSON(writer, map[string]any{"success": true, "result": result})
 	}))
 	defer api.Close()
-	provider := NewCloudflare("test")
+	provider := NewCloudflare("test", []string{"relay.tunnl.at"})
 	provider.baseURL = api.URL
 	provider.client = api.Client()
 	ctx := context.Background()

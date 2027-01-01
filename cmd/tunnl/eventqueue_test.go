@@ -232,3 +232,81 @@ func TestBlockedVerboseOutputDoesNotStallTunnel(t *testing.T) {
 		t.Fatalf("unexpected output after recovery: %s", got)
 	}
 }
+
+func TestAccountCapacityStopsNewTunnelButRetriesReconnect(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	certs, err := tlsutil.NewSource(ctx, tlsutil.Options{BaseDomain: "tunnl.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer certs.Close()
+	listener, err := quic.ListenAddr("127.0.0.1:0", certs.TLSConfig(tls.VersionTLS13, protocol.ALPN), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	origin := httptest.NewServer(http.NotFoundHandler())
+	defer origin.Close()
+	target, err := targetURL(0, origin.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := func() <-chan error {
+		logger := slog.New(slog.DiscardHandler)
+		cfg := tunnelConfig{Config: client.Config{Server: listener.Addr().String(), Target: target, Token: "test", DisableState: true, InsecureSkipVerify: true, Logger: logger}, readyLogger: logger}
+		done := make(chan error, 1)
+		go func() { done <- runSingleTunnel(ctx, cfg) }()
+		return done
+	}
+	accept := func(grant bool) *quic.Conn {
+		t.Helper()
+		conn, err := listener.Accept(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		control, err := conn.AcceptStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadline, _ := ctx.Deadline()
+		_ = control.SetDeadline(deadline)
+		var hello protocol.Hello
+		if err = protocol.NewControlReader(control).Decode(&hello); err != nil {
+			t.Fatal(err)
+		}
+		if !grant {
+			_ = conn.CloseWithError(protocol.CapacityCode, "limit")
+			return conn
+		}
+		if err = json.NewEncoder(control).Encode(protocol.Welcome{OK: true, Temporary: true, URL: "https://temp.tunnl.test"}); err != nil {
+			t.Fatal(err)
+		}
+		// A request stream proves the client received the welcome.
+		stream, err := conn.OpenStreamSync(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = stream.SetDeadline(deadline)
+		if _, err = io.WriteString(stream, "GET / HTTP/1.1\r\nHost: temp.tunnl.test\r\n\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		_ = stream.Close()
+		if _, err = io.Copy(io.Discard, stream); err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	done := start()
+	accept(false)
+	if err := <-done; !errors.Is(err, client.ErrCapacity) {
+		t.Fatalf("new connection should stop: %v", err)
+	}
+	done = start()
+	_ = accept(true).CloseWithError(0, "network changed")
+	accept(false)
+	_ = accept(true).CloseWithError(protocol.ReplacedCode, "finished")
+	if err := <-done; !errors.Is(err, client.ErrReplaced) {
+		t.Fatalf("failed to reconnect: %v", err)
+	}
+}
