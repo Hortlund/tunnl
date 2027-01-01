@@ -40,3 +40,22 @@ compatibility: build
 	docker build -t tunnl-server:compatibility .
 	python3 scripts/compatibility.py self-update
 	python3 scripts/compatibility.py relay tunnl-server:compatibility bin/tunnl
+
+.PHONY: status backup snapshots backup-check update rollback rc-check
+status:
+	cd deploy && python3 ops/manage.py status
+
+backup snapshots:
+	cd deploy && python3 ops/relay.py $@
+
+backup-check:
+	cd deploy && python3 ops/relay.py check
+
+update:
+	cd deploy && python3 ops/manage.py update "$$IMAGE"
+
+rollback:
+	cd deploy && python3 ops/manage.py rollback "$$CONFIRM"
+
+rc-check:
+	python3 scripts/rc_check.py

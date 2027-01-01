@@ -8,6 +8,12 @@ Versioned releases build and validate the exact commit being released. Once the 
 
 This checkout migrates SQLite to schema 10 at startup for service settings and grant expiry. Save the original volume, configuration and exact image digest first. An older binary cannot read the upgraded schema. Restore the matching pre-upgrade snapshot and binary together on an isolated volume. Reconcile writes, deleted accounts and revoked credentials before routing traffic. Follow the [operations runbook](operations.md) for the rehearsal and record the results against the [remaining release checks](roadmap.md).
 
+## Local candidate rehearsal
+
+Run `make rc-check` from a clean checkout with Python 3.11+, Go and Docker Compose. The default candidate is `v1.0.0-rc.1`. Set `RC_TAG=v1.0.0-rc.2` for another candidate. The rehearsal stamps both binaries and the local server image, tests isolated startup, persistence, encrypted recovery and rollback, then scans the image. It contacts image registries and the scan database and uses temporary loopback ports. It creates no Git refs or releases. It covers the host platform only.
+
+After merge run the full dry run from main with the reviewed SHA before publishing. Retain the [release checks](roadmap.md) and candidate evidence. The client defaults to stable versions. Use `tunnl update --version v1.0.0-rc.1` only after that candidate has been published and only on a client that supports updates. Read the next section first for v0.1.0.
+
 ## Upgrading from v0.1.0
 
 Use these commands **after** the selected version is published. For a staging rehearsal, replace `v0.2.0` with the published candidate tag in both the installer URL and the version argument.
