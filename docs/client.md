@@ -60,6 +60,14 @@ Run `tunnl configure` again to update your defaults. The client stores settings 
 
 Use either `--port` or `--to` for one tunnel. The client hides target query strings in connection logs and `profile show`. It still forwards the full query and stores it in saved configurations and profiles.
 
+### WebSocket previews
+
+With development builds of both `tunnl` and `tunnld`, WebSockets use the same tunnel as HTTP. For a Vite app running on port 5173, run `tunnl http --port 5173 --verbose` and open the printed HTTPS URL. Edit a module and look for a `101` handshake in the terminal and a hot update in the browser.
+
+Use the public hostname and port for the browser’s `wss://` connection. If the app checks origins, allow the specific public HTTPS origin. A reverse proxy in front of the relay must forward HTTP/1.1 WebSocket upgrades. The client still connects to the relay over QUIC.
+
+An older peer can return `501` for an upgrade while regular HTTP continues to work. If the local app rejects the handshake, the browser receives its HTTP response. Restarting the tunnel closes open sockets, so the app must reconnect.
+
 ### Check a connection
 
 **Run `tunnl --version` first.** Diagnostics require v0.3.0 or newer. On v0.1.0, unknown commands can make your saved app public. [Reinstall the client](releases.md#upgrading-from-v010) before continuing on that version.

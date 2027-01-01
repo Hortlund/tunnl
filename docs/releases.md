@@ -6,7 +6,7 @@ Versioned releases build and validate the exact commit being released. Once the 
 
 ## Upgrading from v0.1.0
 
-The [v0.2.0 checklist](roadmap.md#before-publishing-stable) tracks release readiness. Use these commands **after** the selected version is published. For a staging rehearsal, replace `v0.2.0` with the published candidate tag in both the installer URL and the version argument.
+Use these commands **after** the selected version is published. For a staging rehearsal, replace `v0.2.0` with the published candidate tag in both the installer URL and the version argument.
 
 **Client.** Check `tunnl --version`. On v0.1.0, `tunnl update` can start a saved tunnel. On macOS and Linux, rerun the installer once, omitting `--server` and `--port` so it keeps the saved configuration. Set `--bin-dir` if you originally installed outside `/usr/local/bin`.
 
@@ -56,6 +56,12 @@ gh workflow run release.yml --ref main -f tag=v1.2.0-rc.2 -f source_sha="$releas
 ```
 
 Use the versioned candidate image in staging. Check the [production smoke test](production.md) and the installer or binary on the platforms affected by the change.
+
+## Before publishing stable
+
+- Pass the [CI matrix](../.github/workflows/ci.yml) and [release dry run](#create-and-test-a-release-candidate) on the reviewed source. Publish a candidate and verify its archives, checksums and image digest.
+- Repeat the upgrade with published artifacts on a disposable Linux host with TLS. Exercise both failed preflight and failed startup. Time the interruption and [restore](production.md#5-back-up-and-restore) and record results in the runbook. Recovery after an image switch is manual.
+- Verify first upgrade and subsequent self-update on Linux, macOS and Windows with published binaries, including a running Windows process. Confirm credentials and profiles survive. Promote the tested source only when all checks pass.
 
 ## Publish stable
 

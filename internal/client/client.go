@@ -204,6 +204,7 @@ func (c *Client) Run(ctx context.Context) error {
 		Domain:         domain,
 		Mode:           "http",
 		ResponseSource: true,
+		WebSocket:      true,
 		EphemeralNames: ephemeral,
 	}); err != nil {
 		return fmt.Errorf("send handshake: %w", err)
@@ -266,7 +267,7 @@ func (c *Client) Run(ctx context.Context) error {
 			}
 			return fmt.Errorf("accept tunnel stream: %w", err)
 		}
-		go c.handleStream(stream, welcome.ResponseSource)
+		go c.handleStream(conn.Context(), stream, welcome)
 	}
 }
 
@@ -289,11 +290,12 @@ func (c *Client) heartbeat(ctx context.Context, control *quic.Stream) error {
 	}
 }
 
-func (c *Client) handleStream(stream *quic.Stream, reportResponseSource bool) {
+func (c *Client) handleStream(session context.Context, stream *quic.Stream, welcome protocol.Welcome) {
 	defer stream.Close()
 	defer stream.CancelRead(1)
 	headerReader := &io.LimitedReader{R: stream, N: protocol.MaxHTTPHeaderBytes}
-	request, err := http.ReadRequest(bufio.NewReader(headerReader))
+	reader := bufio.NewReader(headerReader)
+	request, err := http.ReadRequest(reader)
 	if err != nil {
 		c.config.Logger.Debug("Could not read tunneled request", "error", err)
 		return
@@ -304,13 +306,22 @@ func (c *Client) handleStream(stream *quic.Stream, reportResponseSource bool) {
 	}
 	request = request.WithContext(stream.Context())
 	request.RequestURI = ""
-	response, err := c.forward(request)
+	if request.Header.Get("Upgrade") != "" && (!welcome.WebSocket || !protocol.IsWebSocketRequest(request)) {
+		if welcome.ResponseSource {
+			if err := protocol.WriteResponseSource(stream, false); err != nil {
+				return
+			}
+		}
+		writeErrorResponse(stream, http.StatusNotImplemented, "unsupported protocol upgrade")
+		return
+	}
+	response, socket, err := c.forward(request)
 	if err != nil {
 		c.logLocalRequestFailure(request.Context(), err)
 	} else {
 		defer response.Body.Close()
 	}
-	if reportResponseSource {
+	if welcome.ResponseSource {
 		if writeErr := protocol.WriteResponseSource(stream, err == nil); writeErr != nil {
 			c.config.Logger.Debug("Tunnel response ended", "error", writeErr)
 			return
@@ -320,13 +331,21 @@ func (c *Client) handleStream(stream *quic.Stream, reportResponseSource bool) {
 		writeErrorResponse(stream, http.StatusBadGateway, "local service unavailable")
 		return
 	}
+	if socket != nil {
+		if err := protocol.WriteWebSocketResponse(stream, response.Header); err != nil {
+			stream.CancelWrite(1)
+			return
+		}
+		protocol.BridgeWebSocket(session, stream, reader, socket)
+		return
+	}
 	if err := response.Write(stream); err != nil {
 		stream.CancelWrite(1)
 		c.config.Logger.Debug("Tunnel response ended", "error", err)
 	}
 }
 
-func (c *Client) forward(request *http.Request) (*http.Response, error) {
+func (c *Client) forward(request *http.Request) (*http.Response, io.ReadWriteCloser, error) {
 	path := applyTarget(request.URL, c.config.Target)
 	request.Host = c.config.HostHeader
 	if request.Host == "" {
@@ -334,12 +353,23 @@ func (c *Client) forward(request *http.Request) (*http.Response, error) {
 	}
 	request.Close = false
 	ctx := request.Context()
-	if !c.config.Logger.Enabled(ctx, slog.LevelDebug) {
-		return c.transport.RoundTrip(request)
+	logRequest := c.config.Logger.Enabled(ctx, slog.LevelDebug)
+	var started time.Time
+	if logRequest {
+		started = time.Now()
 	}
-
-	started := time.Now()
 	response, err := c.transport.RoundTrip(request)
+	var socket io.ReadWriteCloser
+	if err == nil && response.StatusCode == http.StatusSwitchingProtocols {
+		socket, _ = response.Body.(io.ReadWriteCloser)
+		if socket == nil || !protocol.IsWebSocketRequest(request) || !protocol.IsWebSocketUpgrade(response.Header) {
+			response.Body.Close()
+			response, socket, err = nil, nil, errors.New("unexpected protocol switch from local service")
+		}
+	}
+	if !logRequest {
+		return response, socket, err
+	}
 	entry := RequestLog{Method: request.Method, Path: path, Duration: time.Since(started)}
 	switch {
 	case err == nil:
@@ -349,7 +379,7 @@ func (c *Client) forward(request *http.Request) (*http.Response, error) {
 		entry.LocalFailure = true
 	}
 	c.config.Logger.DebugContext(ctx, "HTTP request", "request", entry)
-	return response, err
+	return response, socket, err
 }
 
 func requestCanceled(ctx context.Context, err error) bool {

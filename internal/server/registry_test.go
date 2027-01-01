@@ -45,7 +45,7 @@ func TestOpenStreamRetriesOnlyWithTheSameOwner(t *testing.T) {
 			}}
 			registry.register(original)
 
-			_, selected, err := registry.openStream(ctx, original)
+			_, selected, err := registry.openStream(ctx, original, false)
 			if test.wantRetry {
 				if selected != replacement || err != retryErr || attempts != 1 {
 					t.Fatalf("expected one attempt on the replacement, got %d attempts and error %v", attempts, err)
@@ -70,3 +70,20 @@ func (c testTunnelConnection) OpenStreamSync(ctx context.Context) (*quic.Stream,
 
 // QUIC can release stream-open waiters before its connection context is canceled.
 func (c testTunnelConnection) CloseWithError(quic.ApplicationErrorCode, string) error { return nil }
+
+func TestWebSocketRetryChecksReplacementCapability(t *testing.T) {
+	registry := newRegistry()
+	legacy := &session{domain: "app", tokenHash: "owner", conn: testTunnelConnection{ctx: t.Context()}}
+	original := &session{domain: "app", tokenHash: "owner", supportsWebSocket: true, conn: testTunnelConnection{
+		ctx: t.Context(),
+		open: func(context.Context) (*quic.Stream, error) {
+			registry.register(legacy)
+			return nil, errors.New("connection replaced")
+		},
+	}}
+	registry.register(original)
+	_, selected, err := registry.openStream(t.Context(), original, true)
+	if selected != legacy || !errors.Is(err, errWebSocketUnsupported) {
+		t.Fatalf("expected unsupported upgrade on replacement, got %v", err)
+	}
+}

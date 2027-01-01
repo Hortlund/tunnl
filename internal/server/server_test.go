@@ -1,15 +1,18 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Hortlund/tunnl/internal/admin"
@@ -391,5 +394,38 @@ func TestManagedClientTokenAuthenticationAndRevocation(t *testing.T) {
 	}
 	if valid, err := service.authenticate(ctx, created.Secret); err != nil || valid {
 		t.Fatal("revoked managed client token was accepted")
+	}
+}
+
+func TestWebSocketHandshakeInterruptsStalledWrite(t *testing.T) {
+	for _, event := range []string{"session shutdown", "write timeout"} {
+		t.Run(event, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				conn, visitor := net.Pipe()
+				defer conn.Close()
+				defer visitor.Close()
+				session, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				result := make(chan error, 1)
+				start := time.Now()
+				go func() {
+					result <- writeWebSocketHandshake(session, conn, bufio.NewWriter(conn), make(http.Header))
+				}()
+				synctest.Wait()
+				want := webSocketHandshakeTimeout
+				if event == "session shutdown" {
+					cancel()
+					want = 0
+				}
+				select {
+				case err := <-result:
+					if elapsed := time.Since(start); err == nil || elapsed != want {
+						t.Fatalf("handshake took %v, want %v with a write error, got %v", elapsed, want, err)
+					}
+				case <-time.After(webSocketHandshakeTimeout + time.Second):
+					t.Fatal("handshake remained blocked")
+				}
+			})
+		})
 	}
 }

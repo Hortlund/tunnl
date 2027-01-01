@@ -54,6 +54,7 @@ func TestWriteHelloPreservesLegacyFrameBudget(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			hello.Token = test.token
+			hello.WebSocket = true
 			hello.ResponseSource = true
 			hello.EphemeralNames = true
 			var stream bytes.Buffer
@@ -66,6 +67,9 @@ func TestWriteHelloPreservesLegacyFrameBudget(t *testing.T) {
 			var decoded Hello
 			if err := NewControlReader(&stream).Decode(&decoded); err != nil {
 				t.Fatal(err)
+			}
+			if decoded.WebSocket != test.want {
+				t.Fatalf("WebSocket = %t, want %t", decoded.WebSocket, test.want)
 			}
 			if decoded.Token != test.token || decoded.ResponseSource != test.want || decoded.EphemeralNames != test.want {
 				t.Fatalf("capabilities = %v, %v, want both %v; token preserved = %v", decoded.ResponseSource, decoded.EphemeralNames, test.want, decoded.Token == test.token)
