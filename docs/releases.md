@@ -63,6 +63,8 @@ Use the versioned candidate image in staging. Check the [production smoke test](
 
 ## Before publishing stable
 
+Release CI scans both native Linux image builds from the selected source. A fixable critical finding or an unavailable scanner fails the release check. Review the full report, including lower severities. The scheduled scan runs independently against the default branch.
+
 - Pass the [CI matrix](../.github/workflows/ci.yml) and [release dry run](#create-and-test-a-release-candidate) on the reviewed source. Publish a candidate and verify its archives, checksums and image digest.
 - Repeat the upgrade with published artifacts on a disposable Linux host with TLS. Exercise both failed preflight and failed startup. Time the interruption and [restore](production.md#5-back-up-and-restore) and record results in the runbook. Recovery after an image switch is manual.
 - Verify first upgrade and subsequent self-update on Linux, macOS and Windows with published binaries, including a running Windows process. Confirm credentials and profiles survive. Promote the tested source only when all checks pass.

@@ -144,6 +144,9 @@ jobs:
             BUILD_DATE=2026-01-01T00:00:00Z
       - name: Verify embedded server version
         run: docker run --rm tunnl-server:test --version | grep -Fx 'tunnld ci-test (ci-test-commit, 2026-01-01T00:00:00Z)'
+      - name: Scan release source on each native architecture
+        if: inputs.source_sha != ''
+        run: sh scripts/scan.sh tunnl-server:test
       - name: Verify Compose startup and persistent state
         run: sh deploy/smoke.sh tunnl-server:test
       - uses: actions/setup-go@v7
