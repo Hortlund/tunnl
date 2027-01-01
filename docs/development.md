@@ -72,3 +72,7 @@ Run the **Release** workflow to build a prerelease, publish a stable release, or
 The [product roadmap](roadmap.md) tracks preview testing, request history, team access and the onboarding trial.
 
 The architecture records describe the design decisions behind the relay. [Protocol and deployment](architecture/0001-foundation.md) · [Admin control plane](architecture/0002-admin-control-plane.md) · [Wildcard TLS](architecture/0003-automatic-wildcard-tls.md)
+
+## Searchable documentation
+
+Run `make docs` with Python 3 and venv support. Open `dist/docs/index.html` directly or serve the output from a static web server. The site uses local assets, a client-side search index and no analytics. Press `/` to focus search. Pages come from the project Markdown files. The CI documentation artifact contains the tested site. Run `node site/test.cjs` after building with Playwright available on NODE_PATH and TUNNL_SMOKE_CHROMIUM pointing to Chrome.

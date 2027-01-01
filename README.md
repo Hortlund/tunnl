@@ -29,6 +29,8 @@ With the v0.3.0 development client, run [`tunnl doctor`](docs/client.md#check-a-
 
 ## Guides
 
+Build the [searchable documentation](docs/development.md#searchable-documentation) with `make docs` or download the documentation artifact from CI. Open `dist/docs/index.html` locally.
+
 | Guide | What it covers |
 | --- | --- |
 | [Client guide](docs/client.md) | Install the CLI, save project profiles, and choose temporary or reserved URLs |
@@ -38,6 +40,10 @@ With the v0.3.0 development client, run [`tunnl doctor`](docs/client.md#check-a-
 | [Access controls](docs/management.md) | Visitor rules, custom domains, devices, quotas and operator roles |
 | [Operations](docs/operations.md) | Setup wizard, encrypted backups, restore drills, monitoring and load testing |
 | [Configuration reference](docs/configuration.md) | Environment variables and defaults |
+| [Troubleshooting](docs/troubleshooting.md) | Diagnose connection, HTTP, certificate and hot reload failures |
+| [Compatibility](docs/compatibility.md) | Supported behavior and safe upgrades |
+| [Performance](docs/performance.md) | Regression budgets, reconnect and load testing |
+| [Contributing](CONTRIBUTING.md) | Development workflow and reporting issues |
 | [Development](docs/development.md) | Local setup and tests |
 | [Product roadmap](docs/roadmap.md) | Launch checks, operator tooling and team access |
 | [Architecture](docs/architecture/0001-foundation.md) | Protocol and deployment decisions |

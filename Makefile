@@ -19,3 +19,9 @@ smoke:
 
 clean:
 	rm -rf bin dist
+
+.PHONY: docs
+docs:
+	python3 -m venv .data/docs-env
+	.data/docs-env/bin/python -m pip install -r site/requirements.txt
+	.data/docs-env/bin/python site/build.py
