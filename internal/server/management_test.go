@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Hortlund/tunnl/internal/admin"
+	"github.com/Hortlund/tunnl/internal/protocol"
 	"github.com/Hortlund/tunnl/internal/store"
 )
 
@@ -285,5 +286,40 @@ func TestConflictingEmailRevokesOnlyReturningSubject(t *testing.T) {
 	}
 	if owner, _, err := p.authorizeTunnel(ctx, hashToken(other), ""); err != nil || owner != b.Owner() {
 		t.Fatal("other subject affected", err)
+	}
+}
+
+func TestOperationalControlsAndAccountExport(t *testing.T) {
+	p := testPortal(t, "open")
+	ctx := t.Context()
+	a := signIn(t, p, "a")
+	signIn(t, p, "b")
+	key := issue(t, p, "a", "")
+	if err := p.s.store.SetNote(ctx, a.ID, "internal note"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := store.ServiceSettings{PausePurchases: true, PauseTunnels: true, Announcement: "<strong>scheduled</strong>"}
+	if _, err := p.s.ServiceSettings(ctx, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	page := visit(t, p, "a", "GET", "/", "", 200).Body.String()
+	if strings.Contains(page, cfg.Announcement) || !strings.Contains(page, "&lt;strong&gt;scheduled") {
+		t.Fatal("announcement not rendered as plain text")
+	}
+	if _, err := p.s.registerTunnel(ctx, nil, protocol.Hello{Token: key}); !errors.Is(err, errCapacity) {
+		t.Fatal(err)
+	}
+	p.billing.Action = func(context.Context, string, string) (string, error) {
+		t.Fatal("paused checkout reached provider")
+		return "", nil
+	}
+	for _, route := range []string{"/checkout", "/checkout-annual"} {
+		visit(t, p, "a", "POST", route, "", 503)
+	}
+	visit(t, p, "", "POST", "/export", "", 303)
+	visitRaw(t, p, "b", "POST", "/export", "account="+a.ID, 409)
+	w := visit(t, p, "a", "POST", "/export", "", 200)
+	if !strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment") || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), a.Email) || strings.Contains(w.Body.String(), key) || strings.Contains(w.Body.String(), "internal note") {
+		t.Fatal("unexpected account export")
 	}
 }

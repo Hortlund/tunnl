@@ -560,6 +560,13 @@ func (s *Server) handleTunnel(ctx context.Context, conn protocol.Connection, han
 func (s *Server) registerTunnel(ctx context.Context, conn protocol.Connection, hello protocol.Hello) (*session, error) {
 	s.tokenMu.Lock()
 	defer s.tokenMu.Unlock()
+	settings, err := s.store.Settings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if settings.PauseTunnels {
+		return nil, fmt.Errorf("new tunnels paused: %w", errCapacity)
+	}
 	domain := hello.Domain
 	if s.isRelayDomain(domain) {
 		return nil, errRelayDomain

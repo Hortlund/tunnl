@@ -34,6 +34,7 @@ type Entitlement struct {
 }
 
 type Account struct {
+	GrantUntil int64 `json:"-"`
 	Entitlement
 	CustomerAttempt int64  `json:"-"`
 	CustomerEmail   string `json:"-"`
@@ -88,11 +89,11 @@ func (s *Store) auditEvents(ctx context.Context, limit int) ([]Event, error) {
 	return events, rows.Err()
 }
 
-const accountColumns = "id,issuer,email,coalesce(customer,''),plan,status,valid_until,suspended,prefix,subscription,paid_through,checkout_attempt,customer_attempt,customer_email,customer_pending"
+const accountColumns = "id,issuer,email,coalesce(customer,''),plan,status,valid_until,suspended,prefix,subscription,paid_through,checkout_attempt,customer_attempt,customer_email,customer_pending,grant_until"
 
 func scanAccount(row interface{ Scan(...any) error }) (Account, error) {
 	var a Account
-	err := row.Scan(&a.ID, &a.Issuer, &a.Email, &a.Customer, &a.Plan, &a.Status, &a.ValidUntil, &a.Suspended, &a.Prefix, &a.Subscription, &a.PaidThrough, &a.CheckoutAttempt, &a.CustomerAttempt, &a.CustomerEmail, &a.CustomerPending)
+	err := row.Scan(&a.ID, &a.Issuer, &a.Email, &a.Customer, &a.Plan, &a.Status, &a.ValidUntil, &a.Suspended, &a.Prefix, &a.Subscription, &a.PaidThrough, &a.CheckoutAttempt, &a.CustomerAttempt, &a.CustomerEmail, &a.CustomerPending, &a.GrantUntil)
 	return a, err
 }
 
@@ -108,29 +109,34 @@ func (s *Store) SignInLimited(ctx context.Context, issuer, identity, email, peer
 		return Account{}, err
 	}
 	defer tx.Rollback()
-	if unique {
-		var dup bool
-		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM accounts WHERE issuer=? AND email=? COLLATE NOCASE AND identity<>?)", issuer, email, identity).Scan(&dup); err != nil {
+	var known, paused bool
+	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM accounts WHERE identity=?),signups FROM service_settings WHERE id=1", identity).Scan(&known, &paused); err != nil {
+		return Account{}, err
+	}
+	blocked := !known && paused
+	if unique && !blocked {
+		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM accounts WHERE issuer=? AND email=? COLLATE NOCASE AND identity<>?)", issuer, email, identity).Scan(&blocked); err != nil {
 			return Account{}, err
-		}
-		if dup {
-			return Account{}, ErrSignup
 		}
 	}
-	if daily > 0 {
-		var known bool
-		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM accounts WHERE identity=?)", identity).Scan(&known); err != nil {
-			return Account{}, err
-		}
-		if !known {
+	if !known {
+		day := time.Now().UTC().Format(time.DateOnly)
+		if daily > 0 && !blocked {
 			var count int
-			if err = tx.QueryRowContext(ctx, `INSERT INTO signup_limits VALUES(?,?,1) ON CONFLICT(peer,day) DO UPDATE SET count=count+1 RETURNING count`, peer, time.Now().UTC().Format(time.DateOnly)).Scan(&count); err != nil {
+			if err = tx.QueryRowContext(ctx, `INSERT INTO signup_limits VALUES(?,?,1) ON CONFLICT(peer,day) DO UPDATE SET count=count+1 RETURNING count`, peer, day).Scan(&count); err != nil {
 				return Account{}, err
 			}
-			if count > daily {
-				return Account{}, ErrSignup
-			}
+			blocked = count > daily
 		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO signup_activity VALUES(?,1,?) ON CONFLICT(day) DO UPDATE SET attempts=attempts+1,blocked=blocked+excluded.blocked`, day, blocked); err != nil {
+			return Account{}, err
+		}
+	}
+	if blocked {
+		if err = tx.Commit(); err != nil {
+			return Account{}, err
+		}
+		return Account{}, ErrSignup
 	}
 	a, err := scanAccount(tx.QueryRowContext(ctx, `INSERT INTO accounts(id,issuer,identity,email) VALUES (?,?,?,?)
  ON CONFLICT(identity) DO UPDATE SET email=excluded.email RETURNING `+accountColumns, rand.Text(), issuer, identity, email))

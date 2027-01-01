@@ -886,12 +886,23 @@ async function showRequests(tunnel) {
   $('#requests-dialog').showModal();
 }
 
+let accountQuery = '';
+const accountSearch = $('#account-search');
+accountSearch.onsubmit = event => {
+  event.preventDefault();
+  accountQuery = accountSearch.querySelector('input').value.trim();
+  loadAccounts().catch(error => showToast(error.message));
+};
+accountSearch.oninput = event => {
+  if (!event.target.value && accountQuery) accountSearch.requestSubmit();
+};
+
 async function loadAccounts(after = '') {
   const request = ++accountRequest;
   accountAfter = after;
-  const accounts = await api('/api/v1/accounts?after=' + encodeURIComponent(after));
+  const accounts = await api('/api/v1/accounts?' + new URLSearchParams(accountQuery ? {q: accountQuery} : {after}));
   if (request !== accountRequest) return;
-  const fingerprint = JSON.stringify([after, accounts]);
+  const fingerprint = JSON.stringify([after, accountQuery, accounts]);
   if (fingerprint === accountSnapshot) return;
   accountSnapshot = fingerprint;
   const rows = document.createDocumentFragment();
@@ -903,6 +914,7 @@ async function loadAccounts(after = '') {
     const verb = account.suspended ? 'Resume' : 'Suspend';
     const controls = document.createElement('div');
     if (role === 'admin') controls.append(actionButton('Limits', () => editPolicy('account', account).catch(error => showToast(error.message))));
+    if (role === 'admin') controls.append(actionButton('Notes', () => editService(account).catch(error => showToast(error.message))));
     if (role === 'admin' && account.suspended) controls.append(actionButton('Delete', async () => {
       if (!await confirmAction('Delete ' + (account.email || account.id) + '?', 'This retires all names for seven days and permanently deletes credentials, devices and usage.', 'Delete account')) return;
       try {
@@ -923,10 +935,12 @@ async function loadAccounts(after = '') {
     rows.append(row);
   }
   const next = $('#more-accounts');
-  next.hidden = !after && accounts.length < 100;
+  next.hidden = !!accountQuery || (!after && accounts.length < 100);
+  $('#account-results').hidden = !accountQuery;
+  text('account-results', accounts.length === 100 ? 'First 100 matches. Refine your search.' : accounts.length + ' matching accounts');
   next.textContent = accounts.length === 100 ? 'Next 100' : 'First page';
   next.onclick = () => loadAccounts(accounts.length === 100 ? accounts.at(-1).id : '').catch(error => showToast(error.message));
-  $('#account-panel').hidden = !after && !accounts.length;
+  $('#account-panel').hidden = !accountQuery && !after && !accounts.length;
   setTableRows($('#account-rows'), rows);
 }
 
@@ -1039,6 +1053,60 @@ async function editPolicy(kind, item) {
       error.hidden = false;
       error.textContent = reason.message;
       save.disabled = false;
+    }
+  };
+  policyDialog.showModal();
+}
+
+$('#service-controls')?.addEventListener('click', () => editService().catch(error => showToast(error.message)));
+
+async function editService(account) {
+  const request = ++policySequence;
+  const endpoint = account ? '/api/v1/accounts/' + encodeURIComponent(account.id) + '/note' : '/api/v1/service';
+  const data = await api(endpoint);
+  if (request !== policySequence || policyDialog.open) return;
+  const fields = $('#policy-fields');
+  text('policy-title', account ? 'Notes · ' + (account.email || account.id) : 'Service controls');
+  text('policy-help', account ? 'Visible to admins only. Never include passwords, tokens or payment details.' : 'Pauses apply to new activity. Existing sessions stay connected.');
+  const label = document.createElement('label');
+  label.textContent = account ? 'Operator notes' : 'Public maintenance announcement';
+  const message = document.createElement('textarea');
+  message.rows = 4;
+  message.maxLength = account ? 4096 : 1000;
+  message.value = account ? data : data.Announcement;
+  label.append(message);
+  fields.replaceChildren(label);
+  if (!account) {
+    for (const [key, title] of [['PauseTunnels', 'Pause new tunnel connections'], ['PauseSignups', 'Pause new registrations'], ['PausePurchases', 'Pause new purchases']]) {
+      if (key === 'PausePurchases' && !document.querySelector('a[href="/business"]')) continue;
+      const row = document.createElement('label');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = data[key];
+      box.onchange = () => { data[key] = box.checked; };
+      row.append(box, title);
+      fields.append(row);
+    }
+  }
+  const alert = $('#policy-error');
+  alert.hidden = true;
+  const save = policyForm.querySelector('button[type=submit]');
+  save.disabled = false;
+  policyForm.onsubmit = async event => {
+    event.preventDefault();
+    save.disabled = true;
+    try {
+      const body = JSON.stringify(account ? message.value : {...data, Announcement: message.value});
+      await api(endpoint, {method: 'PUT', body});
+      if (request !== policySequence) return;
+      policyDialog.close();
+      showToast(account ? 'Notes saved' : 'Service controls updated');
+    } catch (error) {
+      if (request !== policySequence) return;
+      alert.textContent = error.message;
+      alert.hidden = false;
+    } finally {
+      if (request === policySequence) save.disabled = false;
     }
   };
   policyDialog.showModal();

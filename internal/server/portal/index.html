@@ -15,13 +15,20 @@
   {{if .Account.ID}}<span>{{.Account.Email}}</span><form action="/logout" method="post">{{template "accountField" $}}<button class="link">Sign out</button></form>
   {{else}}<a href="https://github.com/Hortlund/tunnl">GitHub ↗</a>{{end}}
 </nav></header>
+{{if or .Service.Announcement .Service.PauseSignups .Service.PauseTunnels .Service.PausePurchases}}
+<div class="service-notice" role="status">
+{{if .Service.Announcement}}<p>{{.Service.Announcement}}</p>{{end}}
+{{if .Service.PauseSignups}}<p>New registrations are paused. Existing accounts can still sign in.</p>{{end}}
+{{if .Service.PauseTunnels}}<p>New tunnel connections are temporarily paused.</p>{{end}}
+{{if .Service.PausePurchases}}<p>New purchases are paused. You can still manage existing subscriptions.</p>{{end}}
+</div>{{end}}
 {{if not .Account.ID}}
 <main class="welcome">
   <div>
     {{block "identity" .}}<p class="eyebrow">tunnl / {{if .Private}}private relay{{else}}account portal{{end}}</p>{{end}}
     <h1>Share your local app over HTTPS.</h1>
     <p>Connect a local port, keep a name for your preview and manage access from one place.</p>
-    <a class="primary" href="/login">{{block "signup" .}}Sign in or create account{{end}} <span>→</span></a>
+    <a class="primary" href="/login">{{if .Service.PauseSignups}}Sign in{{else}}{{block "signup" .}}Sign in or create account{{end}}{{end}} <span>→</span></a>
     <small>{{block "welcome" .}}{{if .Private}}Use an approved email address.{{else}}Use a verified email address.{{end}}{{end}}</small>
   </div>
   <svg class="tunnel" viewBox="0 0 400 400" aria-hidden="true">
@@ -138,6 +145,9 @@
   <section>
     <h2>Account settings</h2>
     <p>{{.Account.Email}} · Update your verified email and sign-in preferences through your identity provider.</p>
+    <form method="post" action="/export" class="row">{{template "accountField" $}}
+      <button>Download my data</button><small>JSON with account details, names, devices, feedback and daily traffic. Keep this file private.</small>
+    </form>
     <details><summary class="danger">Delete account</summary>
       <p>Cancel active subscriptions first. Deleting your account disconnects every device, removes your tokens and usage history, and retires your names for seven days before others can claim them. Audit and payment records may be retained.</p>
       <form method="post" action="/delete" class="fields" data-confirm="Permanently delete your account and release every name?">{{template "accountField" $}}

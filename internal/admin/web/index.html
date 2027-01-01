@@ -233,7 +233,9 @@
       </section>
 
       <section id="view-access" data-view="access" aria-labelledby="access-title" hidden>
-        <div class="page-heading"><div><h1 id="access-title" tabindex="-1">Access</h1><p class="page-subtitle">Manage the credentials clients use to connect to the relay.</p></div></div>
+        <div class="page-heading"><div><h1 id="access-title" tabindex="-1">Access</h1><p class="page-subtitle">Manage the credentials clients use to connect to the relay.</p></div>
+          {{if eq .Role "admin"}}<button class="button button-outline" id="service-controls">Service controls</button>{{end}}
+        </div>
         <div class="access-grid" aria-label="Client credentials">
           <article class="card kpi"><span class="kpi-label">Managed tokens</span><span class="kpi-icon"><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg></span><strong id="access-managed">—</strong><span class="muted">Issued through the dashboard or CLI</span></article>
           <article class="card kpi"><span class="kpi-label">Bootstrap tokens</span><span class="kpi-icon"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg></span><strong id="access-bootstrap">—</strong><span class="muted">Set in the relay configuration</span></article>
@@ -277,8 +279,10 @@
           <p class="table-note">Rotating a token disconnects its clients and preserves reserved names.</p>
         </section>
         <section class="card table-card" id="account-panel" hidden>
-          <div class="card-heading"><h2>Portal accounts</h2><button class="button button-outline" id="more-accounts">Next 100</button></div>
+          <div class="card-heading"><h2>Portal accounts</h2>
+            <form id="account-search"><input type="search" aria-label="Find account by email, ID or hostname" placeholder="Email, ID or hostname" maxlength="320"><button class="button button-outline">Search</button></form><button class="button button-outline" id="more-accounts">Next 100</button></div>
           <div class="table-wrap">
+            <p class="muted" id="account-results" role="status" hidden></p>
             <table><thead><tr><th>Email</th><th>Account ID</th><th>Access</th><th>Actions</th></tr></thead><tbody id="account-rows"></tbody></table>
           </div>
           <p class="table-note">Suspension disconnects all tunnels and preserves reserved names.</p>

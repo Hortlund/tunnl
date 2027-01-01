@@ -230,6 +230,9 @@ func (s *Store) Prune(ctx context.Context, now time.Time, days int) error {
 	if _, err := s.db.ExecContext(ctx, "DELETE FROM retired_names WHERE expires<=?", now.Unix()); err != nil {
 		return err
 	}
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM signup_activity WHERE day<?", now.UTC().Format(time.DateOnly)); err != nil {
+		return err
+	}
 	if _, err := s.db.ExecContext(ctx, "DELETE FROM signup_limits WHERE day<?", now.UTC().Format(time.DateOnly)); err != nil {
 		return err
 	}

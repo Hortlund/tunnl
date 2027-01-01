@@ -47,3 +47,11 @@ Keep the primary admin token for recovery. Add up to 64 distinct credentials wit
 Export the newest 10,000 audit events as JSON from the admin panel or authenticated GET `/api/v1/audit/export`. The time limit defaults to 90 days. Restrict access to exports and snapshot copies.
 
 Suspend an account to disconnect clients and preserve reservations. Remove external DNS, webhook targets and links, resolve any connected subscription, then delete the suspended account as an admin. Active users can delete their own account by confirming their email. Deletion removes credentials, rules, aliases, usage and sessions. The relay holds the abandoned labels for seven days before allowing reuse. Explicitly releasing a single offline name frees it immediately. Deletion does not erase existing audit events, exports, backups or external provider records. Reconcile deletions and revocations before restoring traffic from a snapshot.
+
+## Service controls
+
+In **Access → Service controls**, an admin can post a plain-text maintenance announcement, pause registration and pause new connections. The tunnel pause covers all credentials, including bootstrap connections and reconnects. Live sessions continue. Suspend the relevant account or revoke credentials for immediate containment. A registration pause leaves established identities able to sign in. Reopen controls after a conflict to avoid overwriting another operator's changes.
+
+Search portal accounts by email, account ID, reserved name or custom hostname. A query returns up to 100 matches. Admins can add private operational notes. Avoid secrets and delete notes when they are no longer relevant. Updates record the operator and account ID in audit history. Customer exports exclude private notes.
+
+Customers can choose **Account settings → Download my data**. This returns JSON with their email, plan, reservations, access settings, device metadata, daily UTC traffic and latest feedback. Keep the download private. Passwords, credential hashes, provider IDs, request contents and other customers' records are excluded.

@@ -166,6 +166,9 @@ func (s *Server) Suspend(ctx context.Context, id string, suspended bool) error {
 
 func (s *Server) Accounts(ctx context.Context, after string) ([]store.Account, error) {
 	accounts, err := s.store.Accounts(ctx, after)
+	return s.describeAccounts(accounts), err
+}
+func (s *Server) describeAccounts(accounts []store.Account) []store.Account {
 	for i, a := range accounts {
 		cfg := s.config.Portal
 		switch {
@@ -179,7 +182,7 @@ func (s *Server) Accounts(ctx context.Context, after string) ([]store.Account, e
 			accounts[i].Status = "active"
 		}
 	}
-	return accounts, err
+	return accounts
 }
 func (s *Server) Audit(ctx context.Context) ([]store.Event, error) {
 	return s.store.Audit(ctx)
