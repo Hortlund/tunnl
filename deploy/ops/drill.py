@@ -35,28 +35,30 @@ TUNNL_ADMIN_ALLOW_REMOTE=true
 TUNNL_ADMIN_TOKEN={secrets.token_hex(32)}
 """)
     # Use a unique temporary Compose project, vault and local encrypted repository.
-    Path("repository").mkdir()
     vault = Path("vault")
     vault.mkdir()
     (vault / "password").write_text(secrets.token_hex(32))
     (vault / "repository").write_text("/repo")
     (vault / "credentials").touch()
-    relay.restic(vault, "init")
     project = relay.inspect_project()[0]
-    volumes = []
+    # Restic creates root-only files on native Linux. Keep these out of the
+    # runner's temporary directory and let Docker remove the whole volume.
+    repository = relay.new_volume(project)
+    volumes = [repository]
     try:
+        relay.restic(vault, "init", drill_volume=repository)
         relay.start()
         _, domain, _, original = relay.active()
         admin("tokens", "create", "--label", "preserved")
-        relay.backup(vault)
-        relay.restic(vault, "check")
-        snapshots = json.loads(relay.restic(vault, "snapshots", "--json"))
-        snapshot = relay.snapshot_id(vault, domain, snapshots[0]["id"][:8])
+        relay.backup(vault, drill_volume=repository)
+        relay.restic(vault, "check", drill_volume=repository)
+        snapshots = json.loads(relay.restic(vault, "snapshots", "--json", drill_volume=repository))
+        snapshot = relay.snapshot_id(vault, domain, snapshots[0]["id"][:8], drill_volume=repository)
         admin("tokens", "create", "--label", "after-backup")
         destination = relay.new_volume(project)
         volumes.append(destination)
         relay.restic(vault, "restore", snapshot + ":/data", "--target", "/data",
-                     "--verify", data=destination, writable=True)
+                     "--verify", data=destination, writable=True, drill_volume=repository)
         relay.helper(destination)
         previous = relay.override(image, original)
         relay.compose("stop", "tunnld")

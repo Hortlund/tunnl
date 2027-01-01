@@ -95,7 +95,7 @@ def helper(target, source=None, cold=False):
            stdin=VOLUME_HELPER.read_text())
 
 
-def restic(vault, *args, data=None, writable=False):
+def restic(vault, *args, data=None, writable=False, drill_volume=None):
     vault = vault.resolve(strict=True)
     require(vault.stat().st_mode & 0o077 == 0, "backup credential directory must be private")
     for path in [vault / "repository", vault / "password", vault / "credentials"]:
@@ -108,21 +108,22 @@ def restic(vault, *args, data=None, writable=False):
              "-e", "RESTIC_PASSWORD_FILE=/run/vault/password"]
     if data:
         flags.extend(["--volume", data + ":/data" + ("" if writable else ":ro")])
-    # Local encrypted repositories are useful for restore drills.
-    if (vault / "repository").read_text().strip() == "/repo":
-        repo_dir = (vault.parent / "repository").resolve(strict=True)
-        require(repo_dir.is_dir() and repo_dir != vault, "invalid local repository")
-        flags.extend(["--volume", f"{repo_dir}:/repo"])
+    if drill_volume is not None:
+        require((vault / "repository").read_text().strip() == "/repo", "expected a drill repository")
+        flags.extend(["--volume", f"{drill_volume}:/repo"])
+    else:
+        require((vault / "repository").read_text().strip() != "/repo", "use an off-host repository")
     return docker(*flags, RESTIC, "--no-cache", *args)
 
 
-def backup(vault):
+def backup(vault, *, drill_volume=None):
     project, domain, _, source = active()
     require(source, "no running service to back up")
     stage = new_volume(project)
     try:
         helper(stage, source)
-        print(restic(vault, "backup", "--host", domain, "--tag", "tunnl", "/data", data=stage))
+        print(restic(vault, "backup", "--host", domain, "--tag", "tunnl", "/data", data=stage,
+                     drill_volume=drill_volume))
     finally:
         docker("volume", "rm", stage)
 
@@ -169,9 +170,10 @@ def activate(image, target, previous):
         raise
 
 
-def snapshot_id(vault, domain, requested):
+def snapshot_id(vault, domain, requested, *, drill_volume=None):
     require(re.fullmatch("[a-f0-9]{8,64}", requested), "supply a unique snapshot ID")
-    snapshots = json.loads(restic(vault, "snapshots", "--json", "--host", domain, "--tag", "tunnl"))
+    snapshots = json.loads(restic(vault, "snapshots", "--json", "--host", domain, "--tag", "tunnl",
+                                  drill_volume=drill_volume))
     ids = [row["id"] for row in snapshots if row["id"].startswith(requested)]
     require(len(ids) == 1, "snapshot missing, ambiguous or from another domain")
     return ids[0]
