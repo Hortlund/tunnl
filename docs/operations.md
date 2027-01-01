@@ -2,6 +2,26 @@
 
 This runbook targets one Linux host with Python 3.10+, Docker Engine 28+ and Docker Compose v2.30+ or v5. It assumes the [stock Compose deployment](../deploy/docker-compose.yml), its named volume at `/data`, a private `.env` and the default SQLite and ACME paths. Use separate hosts, domains, credentials, repositories and storage for staging and production.
 
+## Routine maintenance
+
+On a fresh Ubuntu 24.04 VPS, install [Docker Engine and Compose](https://docs.docker.com/engine/install/ubuntu/), Git, Make and Python 3. Use a standard Docker-capable VPS with a dedicated public address. This works on OVHcloud and other Linux hosts. Follow [DNS and firewall setup](production.md#1-set-up-dns-and-firewall-rules) for the wildcard and relay records. Allow TCP and UDP 443 through both provider and host firewalls. Restrict SSH to operators. The stock public file also maps HTTP on port 80. Keep the admin listener private.
+
+Use one stable checkout path on the host. Run these commands from its root with Docker access. For the first install run `make deploy` and follow the prompts. With an existing settings file, run `make validate` first. Use a reviewed release, retain the environment file and install the backup timer below. If running from a checkout, point the timer service's WorkingDirectory and ExecStart at its absolute deploy directory.
+
+| Task | Command |
+| --- | --- |
+| Show health, active version, storage and last backup | `make status` |
+| Create an encrypted off-host snapshot | `make backup` |
+| List snapshots or check the repository | `make snapshots` or `make backup-check` |
+| Install a tested digest during maintenance | `make update IMAGE=ghcr.io/hortlund/tunnl-server@sha256:…` |
+| Discard writes after cutover and restore the retained volume | `make rollback CONFIRM=your.actual.domain` |
+
+For dashboard access run `ssh -N -L 127.0.0.1:9090:127.0.0.1:9090 operator@your-vps` from your workstation, then open http://127.0.0.1:9090. See [admin roles and credentials](admin.md). Check recent errors privately on the host with `cd deploy && docker compose logs --tail 100 tunnld`.
+
+For an update, verify the [signed release](releases.md#verify-a-signed-release), drain ingress and substitute the complete digest above. The helper validates the candidate in isolation and skips an identical healthy image. It requires a successful fresh backup before stopping the old service, copies the closed database to a new volume and reverts on failed startup. Verify a fresh tunnel and the status page before reopening ingress. Keep settings and Compose unchanged during software upgrades. A managed override selects the current image and volume, even if the original image remains in .env. Do not mix this path with installer updates, volume pruning or a bare Compose pull.
+
+Rollback reverts only the application and data. Close ingress first and reconcile writes, deleted accounts and revoked credentials before serving traffic. See [recovery](#deploy-restore-and-rollback) for power loss, stopped containers and restoring a specific snapshot. Retain only verified recovery points after successful maintenance and monitor disk usage.
+
 ## First run
 
 Complete [DNS and firewall setup](production.md#1-set-up-dns-and-firewall-rules). From a reviewed checkout, run `make deploy` for a fresh host. With only the `deploy/` directory copied to `/opt/tunnl`, use the equivalent command below.

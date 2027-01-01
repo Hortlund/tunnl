@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 
+import launch
+import manage
 import relay
 
 
@@ -40,6 +42,8 @@ TUNNL_ADMIN_TOKEN={secrets.token_hex(32)}
     (vault / "password").write_text(secrets.token_hex(32))
     (vault / "repository").write_text("/repo")
     (vault / "credentials").touch()
+    with Path(".env").open("a") as out:
+        out.write("COMPOSE_PROJECT_NAME=drill-" + secrets.token_hex(8) + "\n")
     project = relay.inspect_project()[0]
     # Restic creates root-only files on native Linux. Keep these out of the
     # runner's temporary directory and let Docker remove the whole volume.
@@ -50,6 +54,9 @@ TUNNL_ADMIN_TOKEN={secrets.token_hex(32)}
             subprocess.run([sys.executable, launcher, action], check=True)
             if action == "validate":
                 assert not relay.compose("ps", "--all", "-q"), "validation started a service"
+        manage.status()
+        config = launch.preflight(None)
+        manage.update(config, image, vault, loaded_id=relay.active()[2])
         repository = relay.new_volume(project)
         volumes.append(repository)
         relay.restic(vault, "init", drill_volume=repository)
@@ -68,6 +75,7 @@ TUNNL_ADMIN_TOKEN={secrets.token_hex(32)}
         previous = relay.override(image, original)
         relay.compose("stop", "tunnld")
         relay.activate(image, destination, previous)
+        manage.status()
         tokens = admin("tokens", "list")
         assert "preserved" in tokens and "after-backup" not in tokens, "unexpected restore contents"
         # A missing candidate image must restore both original image and volume.

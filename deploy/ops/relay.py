@@ -133,6 +133,8 @@ def backup(vault, *, drill_volume=None):
         helper(stage, source)
         print(restic(vault, "backup", "--host", domain, "--tag", "tunnl", "/data", data=stage,
                      drill_volume=drill_volume))
+        if drill_volume is None:
+            Path(".relay-last-backup").touch()
     finally:
         docker("volume", "rm", stage)
 
@@ -197,6 +199,11 @@ def switch(image, vault=None, snapshot=None, confirm=None):
     else:
         require(old_data, "use Compose for the initial installation")
     docker("pull", image)
+    switch_loaded(image, project, old_image, old_data, vault, selected if snapshot else None)
+
+
+def switch_loaded(image, project, old_image, old_data, vault=None, selected=None):
+    """Caller holds the lock and has verified the image and active deployment."""
     docker("run", "--rm", "--network", "none", PYTHON, "python", "--version")
     target = new_volume(project)
     previous = None
@@ -206,7 +213,7 @@ def switch(image, vault=None, snapshot=None, confirm=None):
         docker("tag", old_image, pinned)
         previous = override(pinned, old_data)
     print("New volume", target, "previous volume", old_data or "none", flush=True)
-    if snapshot:
+    if selected:
         try:
             restic(vault, "restore", selected + ":/data", "--target", "/data", "--verify",
                    data=target, writable=True)
@@ -218,7 +225,7 @@ def switch(image, vault=None, snapshot=None, confirm=None):
         atomic_write(ROLLBACK, previous)
         try:
             compose("stop", "tunnld")
-            if not snapshot:
+            if not selected:
                 helper(target, old_data, cold=True)
         except (Exception, KeyboardInterrupt):
             compose("start", "tunnld")

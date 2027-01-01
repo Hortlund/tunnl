@@ -25,9 +25,15 @@ Start your local app on port 3001. In the relay admin panel, open **Access** to 
 tunnl configure --server relay.example.com:443 --port 3001
 ```
 
-With the v0.3.0 development client, run [`tunnl doctor`](docs/client.md#check-a-connection) to check your setup before sharing. Run `tunnl http --domain=` when you're ready to make the app public. Open the printed HTTPS URL to verify it. The temporary link expires when you disconnect.
+With v0.3.0 or later, run [`tunnl doctor`](docs/client.md#check-a-connection) to check your setup before sharing. Run `tunnl http --domain=` when you're ready to make the app public. Open the printed HTTPS URL to verify it. The temporary link expires when you disconnect.
 
 [Install and configure the client](docs/client.md) · [Host your own relay](docs/production.md) · [Try it locally](docs/development.md#run-locally)
+
+## Run a relay on a VPS
+
+Use a regular Linux VPS with Docker Compose, a domain, and direct TCP and UDP access. On OVHcloud, use a standard VPS with a public IPv4 address. Follow the [installation and maintenance guide](docs/operations.md#routine-maintenance) for the firewall, private admin connection, backups and one-command updates.
+
+To rehearse v1.0.0-rc.1 from a clean checkout, run `make rc-check`. This builds and checks the local client and server, runs container, backup and rollback tests and scans the image. Nothing is published. See [candidate verification](docs/releases.md#local-candidate-rehearsal) before distributing builds.
 
 ## Guides
 
