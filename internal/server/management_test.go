@@ -256,3 +256,34 @@ func TestBillingDeleteAndInspection(t *testing.T) {
 		t.Fatal(string(data))
 	}
 }
+
+func TestConflictingEmailRevokesOnlyReturningSubject(t *testing.T) {
+	p := testPortal(t, "open")
+	p.cfg.UniqueEmail = true
+	ctx := t.Context()
+	a := signIn(t, p, "a")
+	b := signIn(t, p, "b")
+	primary := issue(t, p, "a", "")
+	other := issue(t, p, "b", "")
+	device, err := p.device(ctx, a, "work", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.startSession(ctx, "a", strings.ToUpper(b.Email), ""); !errors.Is(err, store.ErrSignup) {
+		t.Fatal("duplicate verified address accepted", err)
+	}
+	if _, ok := p.sessions[hashToken("a")]; ok {
+		t.Fatal("rejected subject retained its session")
+	}
+	if _, err := p.startSession(ctx, "a", a.Email, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{primary, device} {
+		if _, _, err := p.authorizeTunnel(ctx, hashToken(secret), ""); !errors.Is(err, errAuthentication) {
+			t.Fatal("rejected subject regained an old credential", err)
+		}
+	}
+	if owner, _, err := p.authorizeTunnel(ctx, hashToken(other), ""); err != nil || owner != b.Owner() {
+		t.Fatal("other subject affected", err)
+	}
+}

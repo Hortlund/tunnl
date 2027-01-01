@@ -350,6 +350,16 @@ func (p *portal) startSession(ctx context.Context, identity, email, previous str
 		peer = peers[0]
 	}
 	a, err := p.s.store.SignInLimited(ctx, p.cfg.Issuer, identity, email, peer, p.cfg.UniqueEmail, p.cfg.SignupsPerDay)
+	if errors.Is(err, store.ErrSignup) {
+		// A returning subject may now present an email already assigned to
+		// another subject. Retire only the rejected subject's old credentials.
+		// For a new signup there is no account to revoke.
+		revokeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer stop()
+		if revokeErr := p.revokeIdentityLocked(revokeCtx, identity); revokeErr != nil {
+			return "", revokeErr
+		}
+	}
 	if err != nil {
 		return "", err
 	}
@@ -383,6 +393,10 @@ func (p *portal) startSession(ctx context.Context, identity, email, previous str
 func (p *portal) revokeIdentity(ctx context.Context, identity string) error {
 	p.s.tokenMu.Lock()
 	defer p.s.tokenMu.Unlock()
+	return p.revokeIdentityLocked(ctx, identity)
+}
+
+func (p *portal) revokeIdentityLocked(ctx context.Context, identity string) error {
 	id, err := p.s.store.RevokeIdentity(ctx, identity)
 	if err != nil || id == "" {
 		return err
