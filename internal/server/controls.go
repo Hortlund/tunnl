@@ -112,3 +112,29 @@ func (s *Server) checkForRelease(ctx context.Context) {
 		s.latest.Store(release.Tag)
 	}
 }
+
+func (s *Server) ServiceSettings(ctx context.Context, update *store.ServiceSettings) (store.ServiceSettings, error) {
+	if update != nil {
+		s.tokenMu.Lock()
+		defer s.tokenMu.Unlock()
+		if err := s.store.SaveSettings(ctx, *update); err != nil {
+			return store.ServiceSettings{}, err
+		}
+	}
+	return s.store.Settings(ctx)
+}
+
+func (s *Server) OperatorNote(ctx context.Context, id string, update *string) (string, error) {
+	if update != nil {
+		if err := s.store.SetNote(ctx, id, *update); err != nil {
+			return "", err
+		}
+	}
+	return s.store.Record(ctx, id, "operator_note")
+}
+
+func (s *Server) SearchAccounts(ctx context.Context, q string) ([]store.Account, error) {
+	q = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(q)), "."+s.config.BaseDomain)
+	accounts, err := s.store.SearchAccounts(ctx, q)
+	return s.describeAccounts(accounts), err
+}

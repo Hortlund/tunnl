@@ -38,6 +38,7 @@ type BillingHost struct {
 	Relay         string
 	Store         *store.Store
 	Origin        string
+	SetGrant      func(context.Context, string, int64) error
 	ApplyPlan     func(context.Context, store.Account, string, store.Entitlement) error
 	Failure       func(string)
 }
@@ -107,4 +108,33 @@ func (p *portal) syncUsage(owner string, tier Tier) {
 		u.limits = tier.Limits
 	}
 	u.validUntil = tier.ValidUntil
+}
+
+// Serialize manual grants with plan refreshes and registrations. Read the
+// current grant inside the lock even when a provider call used an older row.
+func (p *portal) setGrant(ctx context.Context, id string, until int64) error {
+	if p.billing.Lock != nil {
+		unlock, err := p.billing.Lock(ctx, id)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+	p.s.tokenMu.Lock()
+	defer p.s.tokenMu.Unlock()
+	a, err := p.s.store.Account(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err = p.s.store.SetGrant(ctx, id, until); err != nil {
+		return err
+	}
+	a.GrantUntil = until
+	tier, err := p.resolveTier(ctx, a)
+	if err != nil {
+		p.s.registry.disconnectAccount(a.Owner())
+		return err
+	}
+	p.syncUsage(a.Owner(), tier)
+	return nil
 }

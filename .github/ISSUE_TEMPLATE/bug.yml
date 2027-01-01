@@ -1,0 +1,25 @@
+name: Bug report
+description: Report a reproducible problem with the client, relay or management tools.
+body:
+  - type: markdown
+    attributes:
+      value: Use private vulnerability reporting for security issues. Remove credentials, customer data and real URLs before sharing.
+  - type: textarea
+    id: versions
+    attributes:
+      label: Client and relay versions, OS and architecture
+      description: Include transport and installation method.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Minimal reproduction with synthetic data
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and observed behavior
+    validations:
+      required: true

@@ -124,6 +124,13 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/dns/reconcile", h.requireAuth(h.reconcileDNS))
 	mux.HandleFunc("GET /api/v1/dns/plan", h.requireAuth(h.planDNS))
 	mux.HandleFunc("GET /api/v1/accounts", h.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
+			if b, ok := h.backend.(controls); ok {
+				accounts, err := b.SearchAccounts(r.Context(), q)
+				writeResult(w, accounts, err)
+				return
+			}
+		}
 		accounts, err := h.backend.Accounts(r.Context(), r.URL.Query().Get("after"))
 		writeResult(w, accounts, err)
 	}))
@@ -204,7 +211,18 @@ func (h *Handler) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			http.Redirect(writer, request, "/login", http.StatusSeeOther)
 			return
 		}
-		if csrf != "" && request.Method != http.MethodGet && request.Method != http.MethodHead && !constantTimeEqual(request.Header.Get("X-CSRF-Token"), csrf) {
+		supplied := request.Header.Get("X-CSRF-Token")
+		if request.Method == "POST" && strings.HasPrefix(request.Pattern, "POST /business") {
+			request.Body = http.MaxBytesReader(writer, request.Body, 32768)
+			if err := request.ParseForm(); err != nil {
+				writeError(writer, 400, "invalid form")
+				return
+			}
+			if supplied == "" {
+				supplied = request.PostForm.Get("_csrf")
+			}
+		}
+		if csrf != "" && request.Method != http.MethodGet && request.Method != http.MethodHead && !constantTimeEqual(supplied, csrf) {
 			writeError(writer, http.StatusForbidden, "invalid CSRF token")
 			return
 		}
@@ -212,7 +230,7 @@ func (h *Handler) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeError(writer, 403, "insufficient operator permissions")
 			return
 		}
-		next(writer, request.WithContext(store.WithOperator(request.Context(), identity.op.Name)))
+		next(writer, request.WithContext(store.WithOperator(context.WithValue(request.Context(), csrfKey{}, csrf), identity.op.Name)))
 	}
 }
 

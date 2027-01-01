@@ -141,7 +141,7 @@ ALTER TABLE accounts ADD COLUMN customer_pending INTEGER NOT NULL DEFAULT 0;
 `, `
 ALTER TABLE domain_reservations ADD COLUMN revision TEXT NOT NULL DEFAULT '';
 UPDATE domain_reservations SET revision=lower(hex(randomblob(16)));
-`, managementSchema, extensionSchema}
+`, managementSchema, extensionSchema, serviceSchema}
 
 func migrate(ctx context.Context, db *sql.DB, migrations []string, finish func(*sql.Conn) error) error {
 	conn, err := db.Conn(ctx)

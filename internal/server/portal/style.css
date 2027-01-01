@@ -68,3 +68,5 @@ summary{cursor:pointer;font-weight:600;color:var(--accent)}
 .traffic table{width:100%;text-align:left;font-variant-numeric:tabular-nums}
 .traffic td,.traffic th{border-bottom:1px solid var(--line);padding:4px 0}
 @media(max-width:720px){.charts{grid-template-columns:1fr}.fields input:not([type=checkbox]){font-size:16px}.row>*{max-width:100%}.domain code,section p{overflow-wrap:anywhere}}
+
+.service-notice{background:#fff3d4;color:#613f0a;padding:14px max(6vw,calc((100vw - 1060px)/2 + 6vw));overflow-wrap:anywhere;white-space:pre-line}

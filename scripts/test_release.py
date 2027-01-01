@@ -11,7 +11,10 @@ import release
 
 
 def release_assets(version):
-    return [uploaded_asset(name) for name in [*release.archive_names(version), "checksums.txt", "release.json"]]
+    return [uploaded_asset(name) for name in [
+        *release.archive_names(version), "checksums.txt", "native.cdx.json", "release-manifest.json",
+        "provenance.sigstore.json", "release.json",
+    ]]
 
 
 def uploaded_asset(name):
@@ -108,9 +111,11 @@ class ReleasePlanTest(unittest.TestCase):
                     "0",
                 ]),
                 patch.object(release, "release_receipt", return_value=receipt),
+                patch.object(release, "verify_published") as verify,
                 patch.object(release, "check_release_branch") as branch_check,
             ):
                 release.plan()
+                verify.assert_called_once_with(release.parse_tag(candidate_tag), candidate, release_assets(candidate_tag[1:]), receipt)
                 self.assertIn(f"source_sha={candidate}\n", output.read_text())
                 self.assertIn(f"promoted_from={candidate_tag}\n", output.read_text())
                 branch_check.assert_called_once_with(release.parse_tag("v1.2.3"), candidate)
@@ -129,6 +134,13 @@ class ReleasePlanTest(unittest.TestCase):
 
 
 class PublicationTest(unittest.TestCase):
+    def setUp(self):
+        # These tests model the remote registry and GitHub state machine.
+        # Local signature and file checks have dedicated integration tests.
+        self.enterContext(patch.object(release, "signed_assets", return_value=[]))
+        self.enterContext(patch.object(release, "verify_uploaded_files"))
+        self.verify_published = self.enterContext(patch.object(release, "verify_published"))
+
     def test_candidate_requires_a_verified_registry_digest(self):
         sha = "a" * 40
         tag = "v1.2.3-rc.1"
@@ -162,7 +174,8 @@ class PublicationTest(unittest.TestCase):
             ("matching version tag", [manifest, manifest], index_digest, None, index_digest, False),
             ("unrecorded different image", [manifest], other_digest, None, None, False),
             ("different image than draft", [manifest], other_digest, other_digest, None, False),
-            ("retry with verified draft", [manifest, manifest], other_digest, index_digest, index_digest, False),
+            ("rebuilt image differs from signed draft", [manifest], other_digest, index_digest, None, False),
+            ("retry with verified draft", [manifest, manifest], index_digest, index_digest, index_digest, False),
             ("retry before copy with matching receipt", [None, None, manifest], index_digest, index_digest, index_digest, True),
             ("retry interrupted receipt", [None, None, manifest], index_digest, "starter", index_digest, True),
             ("replace starter receipt for matching image", [manifest, manifest], index_digest, "starter", index_digest, False),
@@ -170,7 +183,6 @@ class PublicationTest(unittest.TestCase):
             ("retry before image was copied", [None, None, manifest], index_digest, other_digest, index_digest, True),
             ("unexpected digest after copy", [None, None, manifest], other_digest, None, None, True),
             ("tag appears during upload", [None, manifest], other_digest, None, None, False),
-            ("recorded image disappears", [manifest, None], other_digest, index_digest, None, False),
         ]
         for scenario, manifests, staged, recorded, expected, should_copy in cases:
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as work, chdir(work):
@@ -352,6 +364,7 @@ class PublicationTest(unittest.TestCase):
             patch.object(release, "copy_image") as copy,
         ):
             release.publish()
+            self.verify_published.assert_called_once_with(release.parse_tag(tag), sha, entries[0]["assets"], receipt)
             tag_check.assert_called_once_with(tag, sha)
             command.assert_not_called()
             self.assertEqual([call.args for call in copy.call_args_list], [

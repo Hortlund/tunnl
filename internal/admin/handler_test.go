@@ -322,3 +322,42 @@ func TestRequestsCanRequireCurrentConnection(t *testing.T) {
 		}
 	}
 }
+
+func TestBusinessFormAuthentication(t *testing.T) {
+	h, err := NewHandler(testAdminToken, fakeBackend{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var csrf string
+	if err = h.ConfigureOperators("observer:viewer:"+strings.Repeat("x", 36), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		csrf = CSRFToken(r)
+		w.WriteHeader(204)
+	})); err != nil {
+		t.Fatal(err)
+	}
+	routes := h.Routes()
+	request := func(method, path, body string, cookie *http.Cookie, status int) *http.Response {
+		req := httptest.NewRequest(method, "https://admin.example.test"+path, strings.NewReader(body))
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		routes.ServeHTTP(w, req)
+		if w.Code != status {
+			t.Fatalf("%s got %d expected %d", path, w.Code, status)
+		}
+		return w.Result()
+	}
+	cookie := request("POST", "/login", url.Values{"token": {testAdminToken}}.Encode(), nil, 303).Cookies()[0]
+	request("GET", "/business", "", cookie, 204)
+	if csrf == "" {
+		t.Fatal("missing csrf")
+	}
+	request("POST", "/business/controls?_csrf="+url.QueryEscape(csrf), "", cookie, 403)
+	request("POST", "/business/controls", "_csrf=bad", cookie, 403)
+	request("POST", "/business/controls", "_csrf="+url.QueryEscape(csrf), cookie, 204)
+	viewer := request("POST", "/login", "token="+strings.Repeat("x", 36), nil, 303).Cookies()[0]
+	request("GET", "/business", "", viewer, 403)
+	request("POST", "/business/controls", "_csrf="+url.QueryEscape(h.sessions[viewer.Value].csrf), viewer, 403)
+}

@@ -787,7 +787,7 @@ func assertOffline(t *testing.T, address, domain string) {
 	t.Fatalf("%s still responds as an active tunnel", domain)
 }
 
-func freeTCPAddr(t *testing.T) string {
+func freeTCPAddr(t testing.TB) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -798,7 +798,7 @@ func freeTCPAddr(t *testing.T) string {
 	return address
 }
 
-func freeUDPAddr(t *testing.T) string {
+func freeUDPAddr(t testing.TB) string {
 	t.Helper()
 	listener, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -809,7 +809,7 @@ func freeUDPAddr(t *testing.T) string {
 	return address
 }
 
-func waitForHealth(t *testing.T, address string) {
+func waitForHealth(t testing.TB, address string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -825,7 +825,7 @@ func waitForHealth(t *testing.T, address string) {
 	t.Fatal("server health endpoint did not become ready")
 }
 
-func targetURL(t *testing.T, value string) *url.URL {
+func targetURL(t testing.TB, value string) *url.URL {
 	t.Helper()
 	parsed, err := url.Parse(value)
 	if err != nil {

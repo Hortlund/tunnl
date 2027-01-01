@@ -469,3 +469,9 @@ dialog::backdrop { background: #171d396e; }
 #policy-error{color:#ae3243}
 #update-link{font-size:12px;color:var(--accent)}
 @media(max-width:550px){#policy-fields{grid-template-columns:1fr}}
+
+#policy-fields textarea { width: 100%; padding: 10px; resize: vertical; font: inherit; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); }
+#account-search { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+#account-search input { min-width: 0; flex: 1 1 170px; }
+#account-panel .card-heading { flex-wrap: wrap; }
+#account-results { padding: 12px 20px; }

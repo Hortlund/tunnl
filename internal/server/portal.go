@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"html/template"
 	"net"
@@ -57,7 +58,7 @@ func newPortal(s *Server) *portal {
 	if p.cfg.Plans != nil {
 		p.billing = p.cfg.Plans.Connect(BillingHost{
 			Maximum: p.cfg.limits(), Relay: s.publicQUIC(), CustomDomains: s.config.CustomDomains,
-			Store: s.store, Origin: p.origin, ApplyPlan: p.applyPlan,
+			Store: s.store, Origin: p.origin, ApplyPlan: p.applyPlan, SetGrant: p.setGrant,
 			Failure: func(message string) { s.metrics.billingFailures.Add(1); s.logger.Warn(message) },
 		})
 	}
@@ -191,6 +192,16 @@ func (p *portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case "/export":
+		report, err := p.s.store.ExportAccount(r.Context(), a.ID)
+		if err != nil {
+			http.Error(w, "Export unavailable", 503)
+			return
+		}
+		report.Tier = p.cfg.tier(a).Name
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Disposition", `attachment; filename="tunnl-account.json"`)
+		_ = json.NewEncoder(w).Encode(report)
 	case "/feedback":
 		if p.billing.Submit == nil {
 			http.NotFound(w, r)
@@ -205,6 +216,13 @@ func (p *portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if p.billing.Action == nil {
 			http.NotFound(w, r)
 			return
+		}
+		if r.URL.Path == "/checkout" || r.URL.Path == "/checkout-annual" {
+			settings, err := p.s.store.Settings(r.Context())
+			if err != nil || settings.PausePurchases {
+				http.Error(w, "New purchases are temporarily unavailable.", 503)
+				return
+			}
 		}
 		destination, err := p.billing.Action(r.Context(), a.ID, strings.TrimPrefix(r.URL.Path, "/"))
 		if errors.Is(err, ErrBillingEmail) {
@@ -490,6 +508,7 @@ type accountDomain struct {
 
 // AccountPage is the data available to the portal and optional plan templates.
 type AccountPage struct {
+	Service                                  store.ServiceSettings
 	Aliases                                  bool
 	Stats                                    accountStats
 	Account                                  store.Account
@@ -502,6 +521,12 @@ type AccountPage struct {
 }
 
 func (p *portal) render(w http.ResponseWriter, r *http.Request, data AccountPage) {
+	settings, err := p.s.store.Settings(r.Context())
+	if err != nil {
+		http.Error(w, "Account service unavailable", 503)
+		return
+	}
+	data.Service = settings
 	a := data.Account
 	data.Private, data.Active = p.cfg.Mode == "private", p.cfg.active(a)
 	data.Returned = r.URL.Query().Get("checkout") == "return"

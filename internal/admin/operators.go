@@ -11,6 +11,13 @@ import (
 	"github.com/Hortlund/tunnl/internal/store"
 )
 
+type csrfKey struct{}
+
+func CSRFToken(r *http.Request) string {
+	v, _ := r.Context().Value(csrfKey{}).(string)
+	return v
+}
+
 type operator struct{ Name, Role, token string }
 
 var operatorName = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,48}$`)
@@ -60,7 +67,7 @@ func (op operator) permits(r *http.Request) bool {
 	if op.Role != "operator" && op.Role != "viewer" {
 		return false
 	}
-	if strings.HasPrefix(r.Pattern, "GET /business") {
+	if strings.HasPrefix(r.Pattern, "GET /business") || r.Pattern == "GET /api/v1/service" || r.Pattern == "GET /api/v1/accounts/{id}/note" {
 		return false
 	}
 	if r.Method == "GET" || r.Method == "HEAD" || r.Pattern == "POST /logout" {
@@ -91,6 +98,9 @@ type Access struct {
 }
 
 type controls interface {
+	ServiceSettings(context.Context, *store.ServiceSettings) (store.ServiceSettings, error)
+	OperatorNote(context.Context, string, *string) (string, error)
+	SearchAccounts(context.Context, string) ([]store.Account, error)
 	Control(context.Context, string, string, string, *store.Allowance) (Control, error)
 	VisitorAccess(context.Context, string, string, *Access) (Access, error)
 	Offboard(context.Context, string) error
@@ -99,6 +109,8 @@ type controls interface {
 
 func (h *Handler) operatorRoutes(mux *http.ServeMux) {
 	if h.business != nil {
+		mux.HandleFunc("POST /business", h.requireAuth(h.business.ServeHTTP))
+		mux.HandleFunc("POST /business/", h.requireAuth(h.business.ServeHTTP))
 		mux.HandleFunc("GET /business", h.requireAuth(h.business.ServeHTTP))
 		mux.HandleFunc("GET /business/", h.requireAuth(h.business.ServeHTTP))
 	}
@@ -113,6 +125,30 @@ func (h *Handler) operatorRoutes(mux *http.ServeMux) {
 		}
 		writeResult(w, events, err)
 	}))
+	for _, method := range []string{"GET", "PUT"} {
+		mux.HandleFunc(method+" /api/v1/service", h.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+			var v *store.ServiceSettings
+			if method == "PUT" && (decodeJSON(w, r, &v) != nil || v == nil) {
+				writeError(w, 400, "Invalid settings")
+				return
+			}
+			result, err := b.ServiceSettings(r.Context(), v)
+			if err != nil {
+				writeError(w, 409, "Settings could not be saved. Reopen to review the latest values.")
+				return
+			}
+			writeJSON(w, 200, result)
+		}))
+		mux.HandleFunc(method+" /api/v1/accounts/{id}/note", h.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+			var v *string
+			if method == "PUT" && (decodeJSON(w, r, &v) != nil || v == nil) {
+				writeError(w, 400, "Invalid note")
+				return
+			}
+			result, err := b.OperatorNote(r.Context(), r.PathValue("id"), v)
+			writeResult(w, result, err)
+		}))
+	}
 	for _, method := range []string{"GET", "PUT"} {
 		mux.HandleFunc(method+" /api/v1/control/{kind}/{id}", h.requireAuth(func(w http.ResponseWriter, r *http.Request) {
 			var update *store.Allowance

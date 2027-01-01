@@ -1,0 +1,19 @@
+name: Feature request
+description: Describe a workflow that tunnl could support better.
+body:
+  - type: textarea
+    id: workflow
+    attributes:
+      label: What are you trying to accomplish?
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: How would you know it works?
+    validations:
+      required: true
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Current workarounds and compatibility needs

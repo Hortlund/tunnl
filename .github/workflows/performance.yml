@@ -1,0 +1,62 @@
+name: Relay performance
+on:
+  pull_request:
+  push:
+    branches: [main, 'release/*']
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: performance-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  relay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOMAXPROCS: '2'
+      TUNNL_SOAK: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '15m' || '30s' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Record environment
+        run: |
+          mkdir -p results
+          (git rev-parse HEAD && date -u && go version && uname -a && lscpu) > results/environment.txt
+      - name: Check HTTP and WebSocket budgets
+        shell: bash
+        run: |
+          go test -mod=readonly -run '^$' -bench '^BenchmarkRelay$' -count 3 -benchtime 1s ./integration | tee results/bench.txt
+          python3 scripts/check_performance.py results/bench.txt | tee results/medians.txt
+      - name: Verify Vite updates and UDP fallback in Chromium
+        shell: bash
+        run: |
+          fixture=$(mktemp -d)
+          npm install --prefix "$fixture" --ignore-scripts --no-save playwright@1.66.1 vite@8.4.2
+          export NODE_PATH="$fixture/node_modules"
+          export TUNNL_SMOKE_CHROMIUM="$(command -v google-chrome)"
+          TUNNL_VITE=1 go test -mod=readonly -run '^TestVitePreview$' -v -count 1 -timeout 2m ./integration | tee results/browser.txt
+      - name: Sustain load and reconnect
+        shell: bash
+        run: |
+          go test -mod=readonly -count 1 -timeout 20m -v -run '^TestRelaySoak$' ./integration | tee results/soak.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: relay-performance
+          path: results/*.txt
+          retention-days: 14
+          if-no-files-found: warn
+          overwrite: true

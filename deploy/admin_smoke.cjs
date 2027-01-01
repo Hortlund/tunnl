@@ -195,6 +195,19 @@ async function smoke() {
       page.click("#refresh"),
     ]);
     await page.setViewportSize({ width: 1440, height: 900 });
+    await page.click("#service-controls");
+    await page.fill("#policy-fields textarea", "Test maintenance");
+    await page.getByLabel("Pause new registrations").check();
+    await page.click("#policy-form button[type=submit]");
+    await page.waitForSelector("#policy-dialog[open]", {state:"detached"});
+    await page.click("#service-controls");
+    await page.waitForSelector("#policy-dialog[open]");
+    assert.equal(await page.inputValue("#policy-fields textarea"), "Test maintenance");
+    assert(await page.getByLabel("Pause new registrations").isChecked());
+    await page.fill("#policy-fields textarea", "");
+    await page.getByLabel("Pause new registrations").uncheck();
+    await page.click("#policy-form button[type=submit]");
+    await page.waitForSelector("#policy-dialog[open]", {state:"detached"});
     await checkTokenCopy(page);
     await revokeToken(page, "smoke");
     await page.click("[data-page=tunnels]");

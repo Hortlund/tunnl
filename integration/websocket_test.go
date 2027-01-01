@@ -264,7 +264,7 @@ func waitForSocketEvent(t *testing.T, event <-chan struct{}) {
 	}
 }
 
-func assertSocketClosed(t *testing.T, ws *websocket.Conn) {
+func assertSocketClosed(t testing.TB, ws *websocket.Conn) {
 	t.Helper()
 	defer ws.Close()
 	if _, err := ws.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
