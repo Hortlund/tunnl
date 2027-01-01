@@ -28,6 +28,9 @@ func (s *Server) Counters() admin.Counters {
 
 func (m *metrics) counters(active int) admin.Counters {
 	return admin.Counters{
+		AbuseSignals:     m.abuseSignals.Load(),
+		AbuseBlocked:     m.abuseBlocked.Load(),
+		AbuseOverflow:    m.abuseOverflow.Load(),
 		ActiveTunnels:    active,
 		TotalConnections: m.totalConnections.Load(),
 		TotalRequests:    m.totalRequests.Load(),
@@ -70,7 +73,8 @@ func (s *Server) Status(ctx context.Context) (admin.Status, error) {
 		})
 	}
 	return admin.Status{
-		Latest: releaseTag, Version: version.Version,
+		AbuseMode: s.config.Abuse.Mode,
+		Latest:    releaseTag, Version: version.Version,
 		StartedAt:       s.metrics.startedAt,
 		UptimeSeconds:   int64(time.Since(s.metrics.startedAt).Seconds()),
 		BaseDomain:      s.config.BaseDomain,

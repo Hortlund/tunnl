@@ -16,6 +16,9 @@ const (
 )
 
 type metrics struct {
+	abuseSignals     atomic.Uint64
+	abuseBlocked     atomic.Uint64
+	abuseOverflow    atomic.Uint64
 	billingFailures  atomic.Uint64
 	limitedRequests  atomic.Uint64
 	startedAt        time.Time

@@ -78,6 +78,11 @@ func run(configure func(*server.PortalConfig) error) error {
 	adminTrustedProxies := flags.String("admin-trusted-proxies", os.Getenv("TUNNL_ADMIN_TRUSTED_PROXIES"), "comma-separated IP addresses or CIDRs trusted to forward admin client IPs")
 	cloudflareAPIToken := secretFlag(flags, "cloudflare-api-token", "TUNNL_CLOUDFLARE_API_TOKEN", "Cloudflare DNS API token")
 	monthly := flags.Int64("account-monthly-bytes", 0, "outbound account bytes per UTC month (0 for unlimited)")
+	var abuse server.AbusePolicy
+	flags.StringVar(&abuse.Mode, "abuse-mode", "observe", "visitor abuse response: off, observe or block")
+	flags.IntVar(&abuse.Failures, "abuse-failures", 20, "repeated visitor access and rate denials per minute")
+	flags.IntVar(&abuse.Requests, "abuse-requests", 0, "visitor requests per minute per tunnel (0 disables volume checks)")
+	flags.DurationVar(&abuse.Cooldown, "abuse-cooldown", 5*time.Minute, "temporary visitor block duration")
 	auditDays := flags.Int("audit-days", 90, "days to retain audit entries")
 	custom := flags.Bool("custom-domains", false, "allow verified custom hostnames on ACME relays")
 	updates := flags.Bool("check-updates", false, "check GitHub for newer public server releases")
@@ -123,6 +128,7 @@ func run(configure func(*server.PortalConfig) error) error {
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	config := server.Config{
+		Abuse:         abuse,
 		CustomDomains: *custom, AuditDays: *auditDays, AdminUsers: os.Getenv("TUNNL_ADMIN_USERS"), CheckUpdates: *updates,
 		Portal: server.PortalConfig{
 			MonthlyBytes: *monthly,
@@ -236,7 +242,7 @@ func envOr(key, fallback string) string {
 func setEnvironmentFlags(flags *flag.FlagSet) error {
 	explicit := make(map[string]bool)
 	flags.Visit(func(option *flag.Flag) { explicit[option.Name] = true })
-	for _, name := range []string{"require-tls", "acme", "acme-staging", "admin-public", "admin-allow-remote", "public-port", "public-quic-port", "trust-proxy-headers", "heartbeat-timeout", "account-limit", "account-rps", "account-egress-mib", "account-monthly-bytes", "custom-domains", "check-updates", "audit-days"} {
+	for _, name := range []string{"require-tls", "acme", "acme-staging", "admin-public", "admin-allow-remote", "public-port", "public-quic-port", "trust-proxy-headers", "heartbeat-timeout", "account-limit", "account-rps", "account-egress-mib", "account-monthly-bytes", "custom-domains", "check-updates", "audit-days", "abuse-mode", "abuse-failures", "abuse-requests", "abuse-cooldown"} {
 		key := "TUNNL_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
 		if value := os.Getenv(key); value != "" && !explicit[name] {
 			if err := flags.Set(name, value); err != nil {

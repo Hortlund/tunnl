@@ -43,6 +43,7 @@ var (
 )
 
 type Config struct {
+	Abuse              AbusePolicy
 	CustomDomains      bool
 	AuditDays          int
 	AdminUsers         string
@@ -76,6 +77,7 @@ type Config struct {
 }
 
 type Server struct {
+	abuse             abuseMonitor
 	latest            atomic.Value
 	managed           map[string]*usage // guarded by tokenMu
 	history           history
@@ -111,6 +113,9 @@ func newServer(config Config, checkOnly bool) (*Server, error) {
 		return nil, err
 	}
 	config.BaseDomain = baseDomain
+	if err := config.Abuse.validate(); err != nil {
+		return nil, err
+	}
 	if config.AuditDays == 0 {
 		config.AuditDays = 90
 	}
@@ -301,6 +306,9 @@ func (s *Server) Run(ctx context.Context) error {
 	s.metrics.sample(s.registry.count())
 	go s.sampleMetrics(metricsCtx)
 	go s.housekeeping(metricsCtx)
+	if s.config.Abuse.Mode != "off" {
+		go s.abuse.run(metricsCtx)
+	}
 	if s.portal != nil {
 		go s.portal.run(metricsCtx)
 	}
@@ -772,7 +780,19 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 		result.Status = status
 		http.Error(writer, message, status)
 	}
+	if wait := s.visitorDelay(value, request.RemoteAddr, false, started); wait > 0 {
+		writer.Header().Set("Cache-Control", "private, no-store")
+		writer.Header().Set("Retry-After", fmt.Sprint((wait+time.Second-1)/time.Second))
+		s.metrics.abuseBlocked.Add(1)
+		s.metrics.otherResponses.Add(1)
+		result.Outcome = "blocked"
+		reject("visitor temporarily limited", http.StatusTooManyRequests)
+		return
+	}
 	if code := value.access.authorize(writer, request); code != 0 {
+		if code != http.StatusGone {
+			s.visitorDelay(value, request.RemoteAddr, true, time.Now())
+		}
 		writer.Header().Set("Cache-Control", "private, no-store")
 		result.Outcome = "denied"
 		s.metrics.otherResponses.Add(1)
@@ -781,6 +801,7 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 	}
 	if u := value.usage; u != nil {
 		if !u.acquire() {
+			s.visitorDelay(value, request.RemoteAddr, true, time.Now())
 			s.metrics.otherResponses.Add(1)
 			s.metrics.limitedRequests.Add(1)
 			result.Outcome = "limited"
@@ -940,6 +961,9 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 		result.Outcome = "client"
 	}
 	if originResponse {
+		if value.reportsResponseSource && result.Status >= 200 && result.Status < 400 {
+			value.usage.markShared(request.Context())
+		}
 		s.metrics.originResponses.Add(1)
 	} else {
 		s.metrics.otherResponses.Add(1)
@@ -965,6 +989,9 @@ func (s *Server) serveWebSocket(writer http.ResponseWriter, value *session, stre
 	}
 	s.metrics.originResponses.Add(1)
 	result.Outcome = "upstream"
+	if value.reportsResponseSource {
+		value.usage.markShared(session)
+	}
 	ctx, cancel := context.WithCancel(session)
 	defer cancel()
 	socket := &publicWebSocket{ctx: ctx, cancel: cancel, usage: value.usage, Reader: buffered.Reader, WriteCloser: conn, metrics: s.metrics}

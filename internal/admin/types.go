@@ -13,6 +13,9 @@ var ErrStaleDNSPlan = errors.New("DNS settings or Cloudflare records changed. Pr
 var ErrStaleDNSConfig = errors.New("DNS settings changed on the relay")
 
 type Counters struct {
+	AbuseSignals     uint64 `json:"abuse_signals"`
+	AbuseBlocked     uint64 `json:"abuse_blocked"`
+	AbuseOverflow    uint64 `json:"abuse_overflow"`
 	ActiveTunnels    int    `json:"active_tunnels"`
 	TotalConnections uint64 `json:"total_connections"`
 	TotalRequests    uint64 `json:"total_requests"`
@@ -23,7 +26,8 @@ type Counters struct {
 }
 
 type Status struct {
-	Latest string `json:"latest,omitempty"`
+	AbuseMode string `json:"abuse_mode"`
+	Latest    string `json:"latest,omitempty"`
 	Counters
 	Version         string            `json:"version"`
 	StartedAt       time.Time         `json:"started_at"`

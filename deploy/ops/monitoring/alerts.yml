@@ -31,6 +31,11 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: 'Over 50 requests limited in five minutes on {{ $labels.instance }}'
+      - alert: TunnlVisitorPressure
+        expr: increase(tunnl_abuse_signals_total[5m]) >= 10 or increase(tunnl_abuse_overflow_total[5m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: 'Review visitor protection thresholds and capacity on {{ $labels.instance }}'
       - alert: TunnlBillingRefresh
         expr: increase(tunnl_billing_refresh_failures_total[10m]) >= 3
         labels: {severity: warning}

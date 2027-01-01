@@ -23,6 +23,7 @@
 {{if .Service.PausePurchases}}<p>New purchases are paused. You can still manage existing subscriptions.</p>{{end}}
 </div>{{end}}
 {{if not .Account.ID}}
+{{block "landing" .}}
 <main class="welcome">
   <div>
     {{block "identity" .}}<p class="eyebrow">tunnl / {{if .Private}}private relay{{else}}account portal{{end}}</p>{{end}}
@@ -47,6 +48,7 @@
   </svg>
 </main>
 {{block "intro" .}}{{end}}
+{{end}}
 {{else}}
 <main>
   <div class="row"><h1>My tunnels</h1><a href="/">Refresh ↻</a></div>
@@ -55,6 +57,32 @@
     <p>It won’t appear again. Paste it at the CLI prompt.</p>
     <div class="row"><code id="secret">{{.Secret}}</code><button data-copy="secret">Copy</button><a href="/">Done</a></div></aside>{{end}}
   {{if .Account.Suspended}}<section><h2>Access suspended</h2><p>Contact the relay operator for help.</p></section>{{end}}
+  {{if .Active}}
+  <details class="first-steps" id="getting-started" {{if not .Steps.Complete}}open{{end}}>
+    <summary>Share your first app <span>{{.Steps.Count}} of 3 complete</span></summary>
+    <ol>
+      <li{{if ge .Steps.Count 1}} class="done"{{end}}>
+        <h3>Get a client token</h3>
+        {{if .Steps.Complete}}<p>You set up a client. <a href="#credentials">Manage tokens</a></p>
+        {{else if .Secret}}<p>Copy the token above before leaving this page. You’ll paste it into the setup prompt.</p>
+        {{else if .Steps.Ready}}<p>Your token is ready. If you lost it, <a href="#devices">create a device token</a>.</p>
+        {{else}}<p>You’ll see your token once. Keep it private.</p><button class="primary" form="client-token">Create my token</button>{{end}}
+      </li>
+      <li{{if ge .Steps.Count 2}} class="done"{{end}}>
+        <h3>Connect your local app</h3>
+        {{if and .Service.PauseTunnels (not .Steps.Online)}}<p>Wait for new connections to reopen before running setup.</p>
+        {{else}}<p>Start your app, <a href="https://github.com/Hortlund/tunnl/blob/main/docs/client.md" target="_blank" rel="noopener noreferrer">install the CLI ↗</a> and use a version that lists <code>setup</code> in its help. Run this in another terminal. Enter your app’s port and token when prompted.</p>
+        <pre><code id="wizard">tunnl setup --server {{.Relay}}</code><button data-copy="wizard">Copy command</button></pre>{{end}}
+      </li>
+      <li{{if .Steps.Complete}} class="done"{{end}}>
+        <h3>{{if .Steps.Complete}}First response received{{else}}Open your public URL{{end}}</h3>
+        {{if .Steps.Complete}}<p>Your app has served a response through the relay. <a href="#urls">View your URLs</a></p>
+        {{else if .Steps.Online}}<p><a href="{{.Steps.Online}}" target="_blank" rel="noopener noreferrer">{{.Steps.Online}} ↗</a></p><p>Load a working page, then <a href="/">check progress</a>. If the app doesn’t load, run <code>tunnl doctor</code>.</p>
+        {{else}}<p>Choose to share in the setup prompt. Keep the terminal open and <a href="/">check progress</a> to see your link. Anyone with the URL can visit unless you set up access rules.</p>{{end}}
+      </li>
+    </ol>
+  </details>
+  {{end}}
   {{block "plan" .}}{{end}}
   <section class="traffic">
     <div class="row"><h2>Outbound traffic</h2><small>Resets {{.Stats.Reset}} at 00:00 UTC</small></div>
@@ -72,8 +100,8 @@
   {{if or .Active .Account.Prefix}}
   <section>
     <div class="row">
-      <div><h2>Client token</h2><p>{{if .Account.Prefix}}<code>{{.Account.Prefix}}…</code> · Rotating or revoking disconnects clients using this token. Reserved names stay yours.{{else}}Create a token, then run these commands to share port 3001.{{end}}</p></div>
-      {{if .Active}}<form method="post" action="/token" {{if .Account.Prefix}}data-confirm="Replace your token and disconnect its clients?"{{end}}>{{template "accountField" $}}<input type="hidden" name="prefix" value="{{.Account.Prefix}}"><button class="primary">{{if .Account.Prefix}}Rotate token{{else}}Create token{{end}}</button></form>{{end}}
+      <div><h2 id="credentials">Client token</h2><p>{{if .Account.Prefix}}<code>{{.Account.Prefix}}…</code> · Rotating or revoking disconnects clients using this token. Reserved names stay yours.{{else}}Create a token, then run these commands to share port 3001.{{end}}</p></div>
+      {{if .Active}}<form method="post" action="/token" id="client-token" {{if .Account.Prefix}}data-confirm="Replace your token and disconnect its clients?"{{end}}>{{template "accountField" $}}<input type="hidden" name="prefix" value="{{.Account.Prefix}}"><button class="primary">{{if .Account.Prefix}}Rotate token{{else}}Create token{{end}}</button></form>{{end}}
       {{if .Account.Prefix}}<form method="post" action="/revoke" data-confirm="Revoke this token and disconnect all clients?">{{template "accountField" $}}<input type="hidden" name="prefix" value="{{.Account.Prefix}}"><button class="danger">Revoke</button></form>{{end}}
     </div>
     {{if .Active}}
@@ -85,7 +113,7 @@
   </section>
   {{end}}
   <section>
-    <div class="row"><h2>Public URLs</h2>
+    <div class="row"><h2 id="urls">Public URLs</h2>
     {{if and .Active (lt .Reserved .Limit)}}<form method="post" action="/reserve" class="row">{{template "accountField" $}}
       <input name="domain" required aria-label="Subdomain" minlength="3" maxlength="63" pattern="[a-zA-Z0-9][a-zA-Z0-9\-]+[a-zA-Z0-9]" placeholder="my-demo">
       <button>Reserve name</button>
@@ -126,7 +154,7 @@
     {{else}}<p>No tunnels yet. Run <code>tunnl http --server {{$.Relay}} --port 3001 --domain=my-demo</code> after setup to reserve a name.</p>{{end}}
   </section>
   <section>
-    <h2>Device tokens</h2>
+    <h2 id="devices">Device tokens</h2>
     <p>Give each device a separate token. Revoking a device disconnects only its tunnels.</p>
     {{range .Stats.Devices}}
     <div class="row domain"><div><strong>{{.Label}}</strong> · <code>{{.Prefix}}…</code>

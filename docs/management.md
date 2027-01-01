@@ -55,3 +55,21 @@ In **Access → Service controls**, an admin can post a plain-text maintenance a
 Search portal accounts by email, account ID, reserved name or custom hostname. A query returns up to 100 matches. Admins can add private operational notes. Avoid secrets and delete notes when they are no longer relevant. Updates record the operator and account ID in audit history. Customer exports exclude private notes.
 
 Customers can choose **Account settings → Download my data**. This returns JSON with their email, plan, reservations, access settings, device metadata, daily UTC traffic and latest feedback. Keep the download private. Passwords, credential hashes, provider IDs, request contents and other customers' records are excluded.
+
+## Automatic visitor protection
+
+The relay observes repeated visitor denials by default. It counts access rule denials, failed password challenges and account request rate or concurrency rejections. An expired link, a monthly quota exhaustion or a response from your app does not count as a denial. You can also set a request volume threshold for high traffic on unprotected tunnels.
+
+The key is the socket peer IP plus the current tunnel connection. HTTP and WebSocket handshakes share the counter. Aliases for the same tunnel share it too. Existing connections stay open. Relays behind another proxy see that proxy as the visitor, even with trusted forwarding headers. Keep observe mode on shared ingress and assess the impact on users behind NAT before enabling blocks.
+
+1. Check **System** in the admin dashboard and the counters below. Set thresholds above normal workload peaks, including asset downloads and reconnects.
+2. To enforce a temporary block, set `TUNNL_ABUSE_MODE=block` and recreate the relay. The default 20th denial starts the cooldown. The next request receives HTTP 429 with `Retry-After`. An optional volume limit blocks the first request above the configured count. Repeated retries never extend the block. The visitor can try again after the cooldown. Account ownership and other visitors are unaffected.
+3. Switch back to `observe` to count without blocking, or `off` to disable these checks. Existing password, network and quota rules remain effective in every mode.
+
+The fixed one-minute window begins with the first counted event. Windows and blocks reset on tunnel replacement or relay restart. The relay holds at most 16,384 entries in memory, removes expired entries once a minute and skips new keys at capacity. No addresses appear in these aggregate counters. Keep upstream traffic protection in place.
+
+| Prometheus counter | Interpretation |
+| --- | --- |
+| `tunnl_abuse_signals_total` | First threshold crossing per observed window or block |
+| `tunnl_abuse_blocked_total` | Requests rejected during enforcement |
+| `tunnl_abuse_overflow_total` | Observations skipped at the tracking limit |

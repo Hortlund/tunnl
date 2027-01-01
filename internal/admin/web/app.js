@@ -305,6 +305,10 @@ function renderStatus(data) {
   text('resource-gc', formatNumber(system.gc_cycles));
   text('resource-database', system.database_bytes < 0 ? 'Unavailable' : formatBytes(system.database_bytes));
   text('resource-disk', system.disk_total_bytes ? `${formatBytes(system.disk_free_bytes)} / ${formatBytes(system.disk_total_bytes)}` : 'Unavailable');
+  text('resource-abuse', data.abuse_mode || 'off');
+  text('resource-signals', formatNumber(data.abuse_signals));
+  text('resource-blocked', formatNumber(data.abuse_blocked));
+  text('resource-overflow', formatNumber(data.abuse_overflow));
   text('resource-connections', formatNumber(data.total_connections));
   renderCertificate(data.certificate);
   renderSetup(data);

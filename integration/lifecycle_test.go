@@ -147,9 +147,17 @@ func TestAccountLifecycle(t *testing.T) {
 	if !strings.Contains(home, memberEmail) {
 		t.Fatal("identity absent from portal")
 	}
+	progress := func(page string, step int) {
+		t.Helper()
+		if !strings.Contains(page, fmt.Sprintf("%d of 3 complete", step)) {
+			t.Fatalf("expected setup step %d", step)
+		}
+	}
+	progress(home, 0)
 	account = readField(home, `name="account" value="([^"]+)"`)
 	visit("/reserve", url.Values{"domain": {"preview"}}, 303)
 	devicePage := visit("/device", url.Values{"scope": {"preview"}, "label": {"laptop"}}, 200)
+	progress(devicePage, 1)
 	deviceID := readField(devicePage, `name="device" value="([^"]+)"`)
 	const secretField = `id="secret">(tna_[A-Za-z0-9]+)<`
 	device := readField(devicePage, secretField)
@@ -160,9 +168,17 @@ func TestAccountLifecycle(t *testing.T) {
 		t.Helper()
 		run := f.connect(t, mode, token, false)
 		defer run.cancel()
+		if token == device {
+			page := visit("/", nil, 200)
+			progress(page, 2)
+			if !strings.Contains(page, "https://preview.") {
+				t.Fatal("missing connected URL")
+			}
+		}
 		if err := f.post([]byte("webhook")); err != nil {
 			t.Fatal(err)
 		}
+		progress(visit("/", nil, 200), 3)
 		ws := f.socket(t)
 		if err := echoMessage(ws, "preview"); err != nil {
 			t.Fatal(err)
@@ -203,6 +219,9 @@ func TestAccountLifecycle(t *testing.T) {
 		t.Fatal("portal session survived deletion")
 	}
 	accounts, err := db.Accounts(t.Context(), "")
+	if value, err := db.Record(t.Context(), account, "first_share"); err != nil || value != "" {
+		t.Fatal("setup record survived deletion", err)
+	}
 	if err != nil || len(accounts) != 0 {
 		t.Fatal("account still present", err)
 	}
