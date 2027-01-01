@@ -104,7 +104,7 @@ func TestForwardRequestLogging(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Header.Set("Authorization", "Bearer header-secret")
-		res, err := c.forward(req)
+		res, _, err := c.forward(req)
 		if res != nil {
 			res.Body.Close()
 		}
@@ -225,5 +225,41 @@ func TestClientReportsReplacementBeforeWelcome(t *testing.T) {
 	}
 	if !errors.Is(runErr, ErrReplaced) {
 		t.Fatalf("Run() = %v, want ErrReplaced", runErr)
+	}
+}
+
+func TestRejectedWebSocketSwitchLogsLocalFailure(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Connection", "Upgrade")
+		w.Header().Set("Upgrade", "other")
+		w.WriteHeader(http.StatusSwitchingProtocols)
+	}))
+	defer target.Close()
+	base, err := url.Parse(target.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	c, err := New(Config{Server: "relay.test:443", Token: "secret", Target: base, Logger: logger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.transport.CloseIdleConnections()
+	req := httptest.NewRequest(http.MethodGet, "/socket", nil)
+	req.RequestURI = ""
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	if res, socket, err := c.forward(req); err == nil || res != nil || socket != nil {
+		t.Fatalf("invalid upgrade returned response %v, socket %v, error %v", res, socket, err)
+	}
+	var event struct {
+		Request RequestLog `json:"request"`
+	}
+	if err := json.Unmarshal(output.Bytes(), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.Request.Status != http.StatusBadGateway || !event.Request.LocalFailure {
+		t.Fatalf("unexpected request log: %s", output.String())
 	}
 }

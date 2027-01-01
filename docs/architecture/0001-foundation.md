@@ -34,7 +34,7 @@ Forwarding headers from public requests are untrusted by default and are replace
 - One SQLite-backed server is intentionally not horizontally scalable.
 - Wildcard DNS removes Cloudflare API availability from the tunnel lifecycle.
 - Raw TCP requires an allocated public port or a protocol-aware routing mechanism and is therefore a separate tunnel mode.
-- HTTP WebSocket upgrades need explicit bidirectional proxy handling beyond normal request/response forwarding.
+- For HTTP/1.1 WebSocket upgrades, the client offers `websocket` in Hello and the relay acknowledges it in Welcome. The request stream stays open after the GET headers. A matching `101` switches both directions to opaque bytes, including any bytes buffered with the headers. Other responses use normal HTTP handling. Peers without the capability still exchange ordinary HTTP requests.
 
 ## Compatibility
 

@@ -30,8 +30,9 @@ import (
 )
 
 const (
-	adminReadTimeout  = 15 * time.Second
-	adminWriteTimeout = 30 * time.Second
+	adminReadTimeout          = 15 * time.Second
+	adminWriteTimeout         = 30 * time.Second
+	webSocketHandshakeTimeout = 10 * time.Second
 )
 
 var (
@@ -432,7 +433,7 @@ func (s *Server) handleTunnel(ctx context.Context, conn *quic.Conn, handshakeDon
 	}
 	if err := encoder.Encode(protocol.Welcome{
 		OK: true, Domain: reportedDomain, URL: s.publicURL(domain), ResponseSource: value.reportsResponseSource,
-		Temporary: hello.Domain == "",
+		Temporary: hello.Domain == "", WebSocket: value.supportsWebSocket,
 	}); err != nil {
 		return
 	}
@@ -490,6 +491,7 @@ func (s *Server) registerTunnel(ctx context.Context, conn *quic.Conn, hello prot
 	value := &session{
 		domain: domain, tokenHash: tokenHash, remote: conn.RemoteAddr().String(),
 		connectedAt: time.Now().UTC(), conn: conn, reportsResponseSource: hello.ResponseSource,
+		supportsWebSocket: hello.WebSocket,
 	}
 	s.registry.register(value)
 	return value, nil
@@ -601,16 +603,22 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 		http.NotFound(writer, request)
 		return
 	}
-	if request.Header.Get("Upgrade") != "" {
+	websocket := protocol.IsWebSocketRequest(request)
+	if len(request.Header.Values("Upgrade")) > 0 && !websocket {
 		s.metrics.otherResponses.Add(1)
-		http.Error(writer, "protocol upgrades are not supported yet", http.StatusNotImplemented)
+		http.Error(writer, "expected an HTTP/1.1 WebSocket upgrade without a request body", http.StatusNotImplemented)
 		return
 	}
 	streamCtx, cancel := context.WithTimeout(request.Context(), 15*time.Second)
-	stream, value, err := s.registry.openStream(streamCtx, value)
+	stream, value, err := s.registry.openStream(streamCtx, value, websocket)
 	cancel()
 	if err != nil {
 		if request.Context().Err() != nil {
+			return
+		}
+		if errors.Is(err, errWebSocketUnsupported) {
+			s.metrics.otherResponses.Add(1)
+			http.Error(writer, err.Error(), http.StatusNotImplemented)
 			return
 		}
 		s.metrics.failedRequests.Add(1)
@@ -635,16 +643,31 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 	removeHopByHopHeaders(outgoing.Header)
 	addForwardingHeaders(outgoing, s.config.TrustProxyHeaders)
 
-	requestWrite := make(chan struct{})
-	go func() {
-		defer close(requestWrite)
+	if websocket {
+		// Keep the request side open for frames after a successful handshake.
+		defer stream.Close()
+		defer stream.CancelRead(3)
+		outgoing.Close = false
+		setWebSocketHeaders(outgoing.Header)
 		if err := outgoing.Write(stream); err != nil {
-			stream.CancelWrite(3)
+			if request.Context().Err() == nil {
+				s.metrics.failedRequests.Add(1)
+				http.Error(writer, "tunnel request failed", http.StatusBadGateway)
+			}
 			return
 		}
-		_ = stream.Close()
-	}()
-	defer finishRequestWrite(controller, request, stream, requestWrite)
+	} else {
+		requestWrite := make(chan struct{})
+		go func() {
+			defer close(requestWrite)
+			if err := outgoing.Write(stream); err != nil {
+				stream.CancelWrite(3)
+				return
+			}
+			_ = stream.Close()
+		}()
+		defer finishRequestWrite(controller, request, stream, requestWrite)
+	}
 	response, originResponse, err := readTunnelResponse(stream, outgoing, value.reportsResponseSource)
 	if err != nil {
 		stream.CancelRead(3)
@@ -657,10 +680,22 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusSwitchingProtocols && (!websocket || !originResponse || !protocol.IsWebSocketUpgrade(response.Header)) {
+		stream.CancelRead(3)
+		s.metrics.failedRequests.Add(1)
+		http.Error(writer, "unexpected protocol switch", http.StatusBadGateway)
+		return
+	}
 	// The relay controls indexing for public tunnel URLs.
 	response.Header.Del("X-Robots-Tag")
 	copyHeaders(writer.Header(), response.Header)
 	writer.Header().Set("Via", "tunnl")
+	if response.StatusCode == http.StatusSwitchingProtocols {
+		// After hijacking, the socket signals disconnects directly to the bridge.
+		stopOnCancel()
+		s.serveWebSocket(writer, value.conn.Context(), stream, response.Body)
+		return
+	}
 	writer.WriteHeader(response.StatusCode)
 	destination := &publicResponseWriter{Writer: writer}
 	mediaType, _, _ := strings.Cut(response.Header.Get("Content-Type"), ";")
@@ -690,6 +725,59 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 	}
 }
 
+func (s *Server) serveWebSocket(writer http.ResponseWriter, session context.Context, stream *quic.Stream, frames io.Reader) {
+	header := writer.Header()
+	conn, buffered, err := http.NewResponseController(writer).Hijack()
+	if err != nil {
+		s.metrics.failedRequests.Add(1)
+		http.Error(writer, "could not upgrade connection", http.StatusBadGateway)
+		return
+	}
+	defer conn.Close()
+	if err := writeWebSocketHandshake(session, conn, buffered.Writer, header); err != nil {
+		return
+	}
+	s.metrics.originResponses.Add(1)
+	socket := &publicWebSocket{Reader: buffered.Reader, WriteCloser: conn, metrics: s.metrics}
+	protocol.BridgeWebSocket(session, stream, frames, socket)
+}
+
+func writeWebSocketHandshake(session context.Context, conn net.Conn, writer *bufio.Writer, header http.Header) error {
+	// Hijacked connections are no longer covered by http.Server.Shutdown.
+	stop := context.AfterFunc(session, func() { _ = conn.Close() })
+	defer stop()
+	if err := conn.SetWriteDeadline(time.Now().Add(webSocketHandshakeTimeout)); err != nil {
+		return err
+	}
+	setWebSocketHeaders(header)
+	if err := protocol.WriteWebSocketResponse(writer, header); err != nil {
+		return err
+	}
+	if err := writer.Flush(); err != nil {
+		return err
+	}
+	return conn.SetWriteDeadline(time.Time{})
+}
+
+type publicWebSocket struct {
+	io.Reader
+	io.WriteCloser
+	metrics *metrics
+}
+
+func (socket *publicWebSocket) Write(data []byte) (int, error) {
+	n, err := socket.WriteCloser.Write(data)
+	socket.metrics.responseBytes.Add(uint64(n))
+	return n, err
+}
+
+func (socket *publicWebSocket) CloseWrite() error {
+	if writer, ok := socket.WriteCloser.(interface{ CloseWrite() error }); ok {
+		return writer.CloseWrite()
+	}
+	return errors.ErrUnsupported
+}
+
 func readTunnelResponse(stream io.Reader, request *http.Request, reportsResponseSource bool) (*http.Response, bool, error) {
 	var fromOrigin bool
 	if reportsResponseSource {
@@ -700,11 +788,16 @@ func readTunnelResponse(stream io.Reader, request *http.Request, reportsResponse
 		}
 	}
 	headerReader := &io.LimitedReader{R: stream, N: protocol.MaxHTTPHeaderBytes}
-	response, err := http.ReadResponse(bufio.NewReader(headerReader), request)
+	reader := bufio.NewReader(headerReader)
+	response, err := http.ReadResponse(reader, request)
 	if err != nil {
 		return nil, false, err
 	}
 	headerReader.N = math.MaxInt64
+	if response.StatusCode == http.StatusSwitchingProtocols {
+		// ReadResponse assigns NoBody to 101, but may have read ahead into frames.
+		response.Body = io.NopCloser(reader)
+	}
 	if !reportsResponseSource {
 		// A legacy client can generate a 502 when its local app cannot respond.
 		fromOrigin = response.StatusCode != http.StatusBadGateway
@@ -773,6 +866,11 @@ func addForwardingHeaders(request *http.Request, trustIncoming bool) {
 		}
 	}
 	request.Header.Set("X-Forwarded-Proto", scheme)
+}
+
+func setWebSocketHeaders(header http.Header) {
+	header.Set("Connection", "Upgrade")
+	header.Set("Upgrade", "websocket")
 }
 
 func copyHeaders(destination, source http.Header) {

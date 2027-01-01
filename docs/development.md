@@ -69,6 +69,6 @@ Run the **Release** workflow to build a prerelease, publish a stable release, or
 
 ## Roadmap
 
-The [product roadmap](roadmap.md) tracks v0.3.0 diagnostics and onboarding, validation trials and the next milestones.
+The [product roadmap](roadmap.md) tracks preview testing, request history, team access and the onboarding trial.
 
 The architecture records describe the design decisions behind the relay. [Protocol and deployment](architecture/0001-foundation.md) · [Admin control plane](architecture/0002-admin-control-plane.md) · [Wildcard TLS](architecture/0003-automatic-wildcard-tls.md)

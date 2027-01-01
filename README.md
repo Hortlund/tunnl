@@ -32,7 +32,7 @@ With the v0.3.0 development client, run [`tunnl doctor`](docs/client.md#check-a-
 | [Admin panel and CLI](docs/admin.md) | Client tokens, reserved names, relay status, and Cloudflare DNS |
 | [Configuration reference](docs/configuration.md) | Environment variables and defaults |
 | [Development](docs/development.md) | Local setup and tests |
-| [Product roadmap](docs/roadmap.md) | Release status, v0.3.0 diagnostics and upcoming milestones |
+| [Product roadmap](docs/roadmap.md) | WebSocket previews, request history and team access |
 | [Architecture](docs/architecture/0001-foundation.md) | Protocol and deployment decisions |
 | [Release guide](docs/releases.md) | Build and publish versioned binaries and server images |
 | [Security](SECURITY.md) | Protect a deployment and report vulnerabilities |

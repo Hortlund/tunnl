@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ type session struct {
 	connectedAt           time.Time
 	conn                  tunnelConnection
 	reportsResponseSource bool
+	supportsWebSocket     bool
 }
 
 type tunnelConnection interface {
@@ -82,13 +84,22 @@ func (r *registry) lookup(domain string) *session {
 	return nil
 }
 
-func (r *registry) openStream(ctx context.Context, value *session) (*quic.Stream, *session, error) {
-	stream, err := value.conn.OpenStreamSync(ctx)
+var errWebSocketUnsupported = errors.New("WebSockets require an updated tunnl client and relay")
+
+func (s *session) openStream(ctx context.Context, websocket bool) (*quic.Stream, error) {
+	if websocket && !s.supportsWebSocket {
+		return nil, errWebSocketUnsupported
+	}
+	return s.conn.OpenStreamSync(ctx)
+}
+
+func (r *registry) openStream(ctx context.Context, value *session, websocket bool) (*quic.Stream, *session, error) {
+	stream, err := value.openStream(ctx, websocket)
 	if err != nil && ctx.Err() == nil {
 		// Stream opens can fail before the old connection's context is canceled.
 		// Retry before sending any bytes, and keep the request with its original owner.
 		if replacement := r.lookup(value.domain); replacement != nil && replacement != value && replacement.tokenHash == value.tokenHash {
-			stream, err := replacement.conn.OpenStreamSync(ctx)
+			stream, err := replacement.openStream(ctx, websocket)
 			return stream, replacement, err
 		}
 	}

@@ -606,7 +606,7 @@ func TestRandomTunnelNamesExpireOnDisconnect(t *testing.T) {
 		t.Fatalf("disconnect left a reservation: %#v, %v", values, err)
 	}
 
-	assertLegacyHintIgnored(t, service, quicAddr, token)
+	assertLegacyHintIgnored(t, service, quicAddr, httpAddr, token)
 
 	nextCtx, stopNext := context.WithTimeout(context.Background(), 3*time.Second)
 	defer stopNext()
@@ -637,7 +637,7 @@ func TestRandomTunnelNamesExpireOnDisconnect(t *testing.T) {
 	}
 }
 
-func assertLegacyHintIgnored(t *testing.T, service *server.Server, address, token string) {
+func assertLegacyHintIgnored(t *testing.T, service *server.Server, address, httpAddr, token string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
@@ -667,6 +667,10 @@ func assertLegacyHintIgnored(t *testing.T, service *server.Server, address, toke
 	if !welcome.OK || !welcome.Temporary || !names.IsTemporary(welcome.Domain) {
 		t.Fatalf("updated relay did not assign a temporary name: %#v", welcome)
 	}
+	if welcome.WebSocket {
+		t.Fatal("relay enabled WebSockets for a legacy client")
+	}
+	assertUpgradeResponse(t, httpAddr, welcome.Domain, "/", http.StatusNotImplemented, "WebSockets require an updated tunnl client and relay\n")
 	if values, err := service.Reservations(ctx, legacyName); err != nil || len(values) != 0 {
 		t.Fatalf("legacy hint produced a durable reservation: %#v, %v", values, err)
 	}
