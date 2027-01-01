@@ -24,11 +24,13 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def docker(*args, stdin=None):
+def docker(*args, stdin=None, settings=None):
     # Capture stdout, especially Compose config and inspect which include secrets.
     env = {k: v for k, v in os.environ.items() if not k.startswith(("TUNNL_", "COMPOSE_"))}
+    if settings:
+        env.update(settings)
     return subprocess.run(["docker", *args], env=env, input=stdin, stdout=subprocess.PIPE,
-                          text=True, check=True).stdout.strip()
+                          stderr=subprocess.PIPE if settings else None, text=True, check=True).stdout.strip()
 
 
 def compose(*args):
@@ -43,7 +45,7 @@ def atomic_write(path, data):
     os.replace(temp.name, path)
 
 
-def inspect_project():
+def project_config():
     require(Path("docker-compose.yml").is_file() and Path(".env").is_file(),
             "run in the deployment directory with docker-compose.yml and .env")
     require(Path(".env").stat().st_mode & 0o077 == 0, "chmod 600 .env before continuing")
@@ -63,7 +65,14 @@ def inspect_project():
             "expected the default /data layout")
     require(any(m.get("source") == "tunnl-data" and m["target"] == "/data"
                 for m in service["volumes"]), "expected a named tunnl-data volume")
-    return config["name"], env["TUNNL_BASE_DOMAIN"], service["image"], config["volumes"]["tunnl-data"]["name"]
+    return config
+
+
+def inspect_project():
+    config = project_config()
+    service = config["services"]["tunnld"]
+    return (config["name"], service["environment"]["TUNNL_BASE_DOMAIN"], service["image"],
+            config["volumes"]["tunnl-data"]["name"])
 
 
 def active():

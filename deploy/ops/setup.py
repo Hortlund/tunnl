@@ -74,9 +74,8 @@ def main():
         for key, value in values.items():
             f.write(f"{key}='{value}'\n")
     print("Saved .env with a new admin token. Keep it private and store a recovery copy.")
-    print("Review your DNS and firewall, then run")
-    print("  docker compose run --rm --no-deps tunnld --check-config")
-    print("  docker compose up -d --wait --wait-timeout 240")
+    if "--launch" not in sys.argv:
+        print("Review your DNS and firewall, then run python3 ops/launch.py deploy")
     print("Admin access uses SSH forwarding to 127.0.0.1:9090.")
 
 

@@ -1,0 +1,35 @@
+{
+  "0.1.0": {
+    "clients": {
+      "tunnl_0.1.0_darwin_amd64.tar.gz": "ecf063fc05fd688ce21161295a8d47027f0bffdd2ec592d5a0e73b86eeade313",
+      "tunnl_0.1.0_darwin_arm64.tar.gz": "d7b9759112acc9958424f816d87c2c021197fe460eda8bbb0b77ac4e6bcd955a",
+      "tunnl_0.1.0_linux_amd64.tar.gz": "1a6fe0706f5915dc013b0be398dbb0de2bb3ce07be3377a6d2f0c641988a3637",
+      "tunnl_0.1.0_linux_arm64.tar.gz": "f9e53c9cfb349d71bbab611e2a790a1337ff2ad81cee9fda2bd67e5a45f8e4e4",
+      "tunnl_0.1.0_windows_amd64.zip": "f7da0a9a86a5fd820f1d5e81daa715ae1cc049f81879d86ca6cdb18aaa2094ed",
+      "tunnl_0.1.0_windows_arm64.zip": "fb72e814c2815fbc4080a81d147842cd38bbefe943de872b76834dd1c289175c"
+    },
+    "image": "ghcr.io/hortlund/tunnl-server@sha256:5ab6a646cd659a1aebebbd7e576e0d25c0c5e1f31abc3bc07089cfcefe366a20"
+  },
+  "0.2.1": {
+    "clients": {
+      "tunnl_0.2.1_darwin_amd64.tar.gz": "7d21e38f21abc3c2cb4b6c7280047a5aca38672f9da2d242e77182b5445c7e81",
+      "tunnl_0.2.1_darwin_arm64.tar.gz": "1db99b5e3f4550b866ce73e8b6504abac224dee6ee474d8a754b3fcb2f93d07e",
+      "tunnl_0.2.1_linux_amd64.tar.gz": "c45f099bf05e3b187f877c46a97817571d673df893ae730b2fd7f1537fcf5eb7",
+      "tunnl_0.2.1_linux_arm64.tar.gz": "91f7cdde84cfde043f40ffc9b3609ab399212f88a0d603d8d9274d031e4bb483",
+      "tunnl_0.2.1_windows_amd64.zip": "14f28fc9b17fcc96cb79685f87e775e111170685943dd173c64c1a43b8957eb2",
+      "tunnl_0.2.1_windows_arm64.zip": "3b9fa55fd89cff6500c69d798e991fab1899e22d3056e79777a5f4fbeee76e49"
+    },
+    "image": "ghcr.io/hortlund/tunnl-server@sha256:170e52b80862c08a7ca03162fc20b876c610c1280784f70dcc92e97df46c748a"
+  },
+  "0.3.0": {
+    "clients": {
+      "tunnl_0.3.0_darwin_amd64.tar.gz": "9570c2533b7fdd3dc1c29a85b43c83a29c56e39d4425e851c5b6db3a28d72fd6",
+      "tunnl_0.3.0_darwin_arm64.tar.gz": "ec7e57a8b9ca59beb158fbbd68a0bf9c1f98dff7c06a3554983040a9278cd9a1",
+      "tunnl_0.3.0_linux_amd64.tar.gz": "77c6f1f9c4786cff9af85e9d27c19ff06d7f19602d552b8d8f3f5a884dd3680e",
+      "tunnl_0.3.0_linux_arm64.tar.gz": "988767f101054469c651460ffe7b99fd8c45c7746fe5f96409714a042ad9bf50",
+      "tunnl_0.3.0_windows_amd64.zip": "7ff24576b4f8486a4f19db00d885261b8c638b85f34f22ab03d350b34d5bbf90",
+      "tunnl_0.3.0_windows_arm64.zip": "69f594df3c5dc6cac8bf779edc15f19d5691690c59c42bbf65ba9543d7a3e412"
+    },
+    "image": "ghcr.io/hortlund/tunnl-server@sha256:47e57caf26ae90b22c1b9f7f293ff29db395cc4cebfde0355e9dc7e68a74f84e"
+  }
+}

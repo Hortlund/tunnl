@@ -43,11 +43,16 @@ TUNNL_ADMIN_TOKEN={secrets.token_hex(32)}
     project = relay.inspect_project()[0]
     # Restic creates root-only files on native Linux. Keep these out of the
     # runner's temporary directory and let Docker remove the whole volume.
-    repository = relay.new_volume(project)
-    volumes = [repository]
+    volumes = []
     try:
+        launcher = Path(__file__).with_name("launch.py")
+        for action in ("validate", "deploy", "deploy"):
+            subprocess.run([sys.executable, launcher, action], check=True)
+            if action == "validate":
+                assert not relay.compose("ps", "--all", "-q"), "validation started a service"
+        repository = relay.new_volume(project)
+        volumes.append(repository)
         relay.restic(vault, "init", drill_volume=repository)
-        relay.start()
         _, domain, _, original = relay.active()
         admin("tokens", "create", "--label", "preserved")
         relay.backup(vault, drill_volume=repository)
