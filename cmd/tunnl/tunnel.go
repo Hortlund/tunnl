@@ -2,14 +2,17 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -91,7 +94,7 @@ func (r relayFlags) config(saved settings, explicit map[string]bool, tunnels int
 		return tunnelConfig{}, nil, err
 	}
 	if r.token == "" {
-		return tunnelConfig{}, nil, fmt.Errorf("a client token is required for %s; run tunnl configure, set TUNNL_TOKEN, or use --token", r.server)
+		return tunnelConfig{}, nil, fmt.Errorf("a client token is required for %s. Run tunnl setup --server HOST:PORT, or set TUNNL_TOKEN for scripts", r.server)
 	}
 	level := slog.LevelInfo
 	if r.verbose {
@@ -138,15 +141,17 @@ func prepareTunnel(config tunnelConfig, label string) (func(context.Context) err
 	var waitingForCapacity bool
 	var statusMu sync.Mutex
 	var notice *time.Timer
+	var retryAdvice string
 	stopNoticeLocked := func() {
 		if notice != nil {
 			notice.Stop()
 			notice = nil
 		}
 	}
-	scheduleNotice := func(ctx context.Context) {
+	scheduleNotice := func(ctx context.Context, cause error) {
 		statusMu.Lock()
 		defer statusMu.Unlock()
+		retryAdvice = connectionAdvice(cause, config.Transport)
 		if notice != nil {
 			return
 		}
@@ -161,7 +166,7 @@ func prepareTunnel(config tunnelConfig, label string) (func(context.Context) err
 			if lastURL != "" {
 				status = "Reconnecting"
 			}
-			config.Logger.WarnContext(ctx, status, "next", "Run tunnl doctor with the same relay settings to check DNS and relay connectivity.")
+			config.Logger.WarnContext(ctx, status, "next", retryAdvice)
 			reportedOutage = true
 		})
 		notice = pending
@@ -196,7 +201,7 @@ func prepareTunnel(config tunnelConfig, label string) (func(context.Context) err
 			ctx, cancel = context.WithTimeout(ctx, config.lifetime)
 			defer cancel()
 		}
-		scheduleNotice(ctx)
+		scheduleNotice(ctx, nil)
 		defer func() {
 			statusMu.Lock()
 			stopNoticeLocked()
@@ -214,10 +219,10 @@ func prepareTunnel(config tunnelConfig, label string) (func(context.Context) err
 				return nil
 			}
 			if errors.Is(err, client.ErrRejected) {
-				return fmt.Errorf("%w\nCheck the client token for this relay and whether the requested name is available.", err)
+				return rejectionAdvice(err)
 			}
 			if errors.Is(err, client.ErrReplaced) {
-				return err
+				return fmt.Errorf("%w. Stop the other client or choose a different --domain before restarting", err)
 			}
 			if !connectedAt.IsZero() && time.Since(connectedAt) >= stablePeriod {
 				delay = initialDelay
@@ -235,7 +240,7 @@ func prepareTunnel(config tunnelConfig, label string) (func(context.Context) err
 				}
 				statusMu.Unlock()
 			} else {
-				scheduleNotice(ctx)
+				scheduleNotice(ctx, err)
 			}
 			retryIn := delay - rand.N(delay/3)
 			config.Logger.DebugContext(ctx, "Retrying relay connection", "retry_in", retryIn.Round(time.Millisecond), "error", err)
@@ -247,4 +252,43 @@ func prepareTunnel(config tunnelConfig, label string) (func(context.Context) err
 			delay = min(2*delay, maxDelay)
 		}
 	}, nil
+}
+
+// Relay text can come from older or third-party servers. Only repeat known
+// reasons. An arbitrary rejection message could include credentials.
+func rejectionAdvice(err error) error {
+	reason := strings.TrimPrefix(err.Error(), client.ErrRejected.Error()+": ")
+	var next string
+	switch reason {
+	case "authentication failed":
+		next = "Verify the token belongs to this relay and allows this tunnel name. Check device expiry or revocation, then run tunnl configure --server HOST:PORT to replace it."
+	case "access has expired":
+		next = "Renew the device token or extend the tunnel's access deadline in your account."
+	case "account reservation limit reached":
+		next = "Use a name you already own or release an unused reservation in your account."
+	case "incompatible protocol version", "unsupported tunnel mode":
+		next = "Check tunnl --version and update the CLI and relay to compatible releases."
+	case "domain is already reserved by another token", "temporary tunnel names cannot be reserved", "domain is reserved for the relay", "domain is reserved", "domain must contain between 3 and 63 characters", "domain cannot begin or end with a hyphen", "domain may only contain lowercase letters, numbers, and hyphens":
+		next = "Run tunnl names for suggestions. Choose another --domain or use --domain= for a temporary URL."
+	default:
+		return fmt.Errorf("%w. Verify the client token, requested name and account access with your relay operator", client.ErrRejected)
+	}
+	return fmt.Errorf("%w: %s. %s", client.ErrRejected, reason, next)
+}
+
+func connectionAdvice(err error, transport string) string {
+	var cert *tls.CertificateVerificationError
+	var dns *net.DNSError
+	switch {
+	case errors.As(err, &cert):
+		return "Relay certificate verification failed. Check the hostname, system clock and CA bundle. Run tunnl doctor with the same --server and --ca-cert."
+	case errors.As(err, &dns):
+		return "DNS lookup failed. Check the --server hostname and network, then run tunnl doctor."
+	case transport == "quic":
+		return "Check outbound UDP and relay port mapping. Run tunnl doctor --transport tcp to test the fallback."
+	case transport == "tcp":
+		return "Check the HTTPS listener, --tcp-port and TLS passthrough. Run tunnl doctor --transport tcp."
+	default:
+		return "Run tunnl doctor with the same relay settings. Check the relay address, UDP access and HTTPS fallback port."
+	}
 }

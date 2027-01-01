@@ -1,5 +1,25 @@
 # Troubleshooting
 
+## Setup stops before sharing
+
+Check `tunnl --help` for `setup` before using it. [Upgrade from v0.1.0](releases.md#upgrading-from-v010) first because unknown commands can start a saved tunnel on that release.
+
+- **No interactive terminal.** Run `tunnl setup` with terminal input and error output. In CI, pipe a secret to `tunnl configure --server HOST:PORT --port PORT --token-stdin` and replace the placeholders.
+- **Environment conflict.** Clear `TUNNL_SERVER` or `TUNNL_TOKEN` in the current shell before saving different settings. The wizard does not copy an old token to a new relay.
+- **Local app unreachable.** Check the app is running on the selected port and accepts HTTP on 127.0.0.1. For a different host or HTTPS app, use `tunnl configure --to https://localhost:8443`. Run `tunnl doctor` again.
+- **Settings saved but no URL.** Passing diagnostics checks connectivity only. Run `tunnl` to start sharing when ready. Check the saved target before publishing a private service.
+
+## The relay rejects a tunnel
+
+| Message | Recovery |
+| --- | --- |
+| Authentication failed | Check the relay address, device scope, expiry and account status. Replace a revoked token at the hidden `tunnl configure --server HOST:PORT` prompt. |
+| Access has expired | Check the tunnel’s access deadline and the expiry on the device token. Both must permit a new connection. |
+| Name reserved | Pick a different name using `tunnl names`, or use `--domain=` for a temporary URL if your token permits it. |
+| Reservation limit reached | Reuse an existing reservation or release an unused one. Disconnecting leaves a named reservation in place. |
+| Tunnel limit reached | Stop another active tunnel. During reconnects the client retries while the previous connection expires. |
+| Tunnel replaced | Check other devices and background services for another client using this name. Stop the duplicate or give it another name. |
+
 ## The relay never connects
 
 Run `tunnl --version`, then `tunnl doctor` on a supported build. Check the advertised relay hostname and certificate chain. Try `tunnl http --transport tcp --port 3001` with a disposable app. When the UDP port differs from the HTTPS port, set `--tcp-port` to the external HTTPS port. The relay hostname must accept direct TLS with the tunnl ALPN. Check proxies and port forwarding.
