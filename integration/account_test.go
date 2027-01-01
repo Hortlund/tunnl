@@ -22,7 +22,7 @@ import (
 	"github.com/Hortlund/tunnl/internal/tlsutil"
 )
 
-func accountCertificate(t *testing.T, domain string) (string, string) {
+func accountCertificate(t testing.TB, domain string) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
 	cert, _, err := tlsutil.LoadOrGenerate("", "", domain)
