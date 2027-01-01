@@ -462,3 +462,10 @@ dialog::backdrop { background: #171d396e; }
 #requests-list { display: grid; gap: 8px; max-height: 50vh; overflow-y: auto; }
 #requests-dialog { width: min(680px, calc(100% - 32px)); }
 #confirm-detail { max-height: 50vh; overflow: auto; }
+#policy-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+#policy-fields label{display:grid;gap:7px;min-width:0;font-weight:600;font-size:13px}
+#policy-fields input{width:100%;min-width:0}
+#policy-fields input[type=checkbox]{width:18px;height:18px}
+#policy-error{color:#ae3243}
+#update-link{font-size:12px;color:var(--accent)}
+@media(max-width:550px){#policy-fields{grid-template-columns:1fr}}

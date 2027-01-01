@@ -1,6 +1,6 @@
 # Develop tunnl
 
-The client and relay are separate binaries built from the same Go codebase. Clients connect to the relay over encrypted, multiplexed QUIC streams. The relay uses SQLite to persist client tokens and name reservations.
+The client and relay are separate binaries built from the same Go codebase. Clients connect to the relay over encrypted, multiplexed QUIC streams or TLS over TCP with yamux. The relay uses SQLite to persist client tokens and name reservations.
 
 ## Run locally
 

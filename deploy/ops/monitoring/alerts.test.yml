@@ -1,0 +1,26 @@
+rule_files:
+  - alerts.yml
+evaluation_interval: 30s
+tests:
+  - interval: 30s
+    input_series:
+      - series: 'probe_success{job="tunnl-external",instance="canary"}'
+        values: '1 0 0 0 0 1'
+      - series: 'tunnl_billing_refresh_failures_total{instance="a"}'
+        values: '0 1 1 2 3 4'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: TunnlUnavailable
+        exp_alerts:
+          - exp_labels: {severity: critical, job: tunnl-external, instance: canary}
+            exp_annotations:
+              summary: "Public readiness failed on canary"
+      - eval_time: 2m
+        alertname: TunnlBillingRefresh
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: a}
+            exp_annotations:
+              summary: "Review billing reconciliation on a"
+      - eval_time: 150s
+        alertname: TunnlUnavailable
+        exp_alerts: []

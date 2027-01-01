@@ -49,6 +49,7 @@ type Backend interface {
 }
 
 type session struct {
+	op        operator
 	csrf      string
 	expiresAt time.Time
 }
@@ -59,6 +60,8 @@ type loginPageData struct {
 }
 
 type Handler struct {
+	operators  []operator
+	business   http.Handler
 	adminToken string
 	backend    Backend
 	logger     *slog.Logger
@@ -170,6 +173,7 @@ func (h *Handler) Routes() http.Handler {
 		}
 		writeJSON(w, http.StatusOK, token)
 	}))
+	h.operatorRoutes(mux)
 	return h.securityHeaders(mux)
 }
 
@@ -186,7 +190,8 @@ func (h *Handler) securityHeaders(next http.Handler) http.Handler {
 
 func (h *Handler) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(writer http.ResponseWriter, request *http.Request) {
-		csrf, ok, retryAfter := h.authorize(request)
+		identity, ok, retryAfter := h.authorize(request)
+		csrf := identity.csrf
 		if retryAfter > 0 {
 			h.rateLimited(writer, request, retryAfter)
 			return
@@ -203,34 +208,39 @@ func (h *Handler) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeError(writer, http.StatusForbidden, "invalid CSRF token")
 			return
 		}
-		next(writer, request)
+		if !identity.op.permits(request) {
+			writeError(writer, 403, "insufficient operator permissions")
+			return
+		}
+		next(writer, request.WithContext(store.WithOperator(request.Context(), identity.op.Name)))
 	}
 }
 
-func (h *Handler) authorize(request *http.Request) (csrf string, ok bool, retryAfter time.Duration) {
+func (h *Handler) authorize(request *http.Request) (identity session, ok bool, retryAfter time.Duration) {
 	if token, bearer := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer "); bearer {
 		ok, retryAfter = h.authLimit.attempt(authClientIP(request, h.proxyCIDRs), func() bool {
-			return constantTimeEqual(token, h.adminToken)
+			identity.op = h.identify(token)
+			return identity.op.Role != ""
 		})
-		return "", ok, retryAfter
+		return identity, ok, retryAfter
 	}
-	csrf = h.sessionCSRF(request)
-	return csrf, csrf != "", 0
+	identity = h.sessionFor(request)
+	return identity, identity.csrf != "", 0
 }
 
-func (h *Handler) sessionCSRF(request *http.Request) string {
+func (h *Handler) sessionFor(request *http.Request) session {
 	cookie, err := request.Cookie(sessionCookie(request).Name)
 	if err != nil {
-		return ""
+		return session{}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	value, exists := h.sessions[cookie.Value]
 	if !exists || time.Now().After(value.expiresAt) {
 		delete(h.sessions, cookie.Value)
-		return ""
+		return session{}
 	}
-	return value.csrf
+	return value
 }
 
 func (h *Handler) loginPage(writer http.ResponseWriter, request *http.Request) {
@@ -268,8 +278,10 @@ func (h *Handler) loginSubmit(writer http.ResponseWriter, request *http.Request)
 	request.Body = http.MaxBytesReader(writer, request.Body, 8<<10)
 	formErr := request.ParseForm()
 	token := request.Form.Get("token")
+	var op operator
 	ok, retryAfter := h.authLimit.attempt(authClientIP(request, h.proxyCIDRs), func() bool {
-		return formErr == nil && constantTimeEqual(token, h.adminToken)
+		op = h.identify(token)
+		return formErr == nil && op.Role != "" && op.Role != "metrics"
 	})
 	if retryAfter > 0 {
 		h.rateLimited(writer, request, retryAfter)
@@ -301,7 +313,7 @@ func (h *Handler) loginSubmit(writer http.ResponseWriter, request *http.Request)
 		writeError(writer, http.StatusServiceUnavailable, "too many active admin sessions")
 		return
 	}
-	h.sessions[id] = session{csrf: csrf, expiresAt: now.Add(12 * time.Hour)}
+	h.sessions[id] = session{op: op, csrf: csrf, expiresAt: now.Add(12 * time.Hour)}
 	h.mu.Unlock()
 	cookie := sessionCookie(request)
 	cookie.Value = id
@@ -332,9 +344,12 @@ func sessionCookie(request *http.Request) http.Cookie {
 }
 
 func (h *Handler) indexPage(writer http.ResponseWriter, request *http.Request) {
-	csrf := h.sessionCSRF(request)
+	identity := h.sessionFor(request)
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := h.index.Execute(writer, struct{ CSRF string }{CSRF: csrf}); err != nil {
+	if err := h.index.Execute(writer, struct {
+		CSRF, Role string
+		Business   bool
+	}{identity.csrf, identity.op.Role, h.business != nil && identity.op.Role == "admin"}); err != nil {
 		h.logger.Error("render admin page", "error", err)
 	}
 }

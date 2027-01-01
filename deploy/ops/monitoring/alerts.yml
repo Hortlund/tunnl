@@ -1,0 +1,62 @@
+groups:
+  - name: tunnl
+    rules:
+      - alert: TunnlScrapeFailed
+        expr: up{job=~"tunnl|node|tunnl-external"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: 'Cannot scrape {{ $labels.job }} on {{ $labels.instance }}'
+      - alert: TunnlUnavailable
+        expr: probe_success{job="tunnl-external"} == 0
+        for: 90s
+        labels: {severity: critical}
+        annotations:
+          summary: 'Public readiness failed on {{ $labels.instance }}'
+      - alert: TunnlTLSExpiry
+        expr: probe_ssl_earliest_cert_expiry{job="tunnl-external"} - time() < 14 * 86400
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: 'Certificate expires within 14 days on {{ $labels.instance }}'
+      - alert: TunnlRelayFailures
+        expr: rate(tunnl_relay_failures_total[5m]) / clamp_min(rate(tunnl_requests_total[5m]), 1) > 0.02
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: 'Persistent relay failures on {{ $labels.instance }}'
+      - alert: TunnlQuotaPressure
+        expr: increase(tunnl_limited_requests_total[5m]) > 50
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: 'Over 50 requests limited in five minutes on {{ $labels.instance }}'
+      - alert: TunnlBillingRefresh
+        expr: increase(tunnl_billing_refresh_failures_total[10m]) >= 3
+        labels: {severity: warning}
+        annotations:
+          summary: 'Review billing reconciliation on {{ $labels.instance }}'
+      - alert: TunnlEgress
+        expr: rate(tunnl_response_bytes_total[10m]) > 10 * 1024 * 1024
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: 'Outbound traffic above 10 MiB/s on {{ $labels.instance }}'
+      - alert: TunnlDiskLow
+        expr: node_filesystem_avail_bytes{mountpoint=~"/|/var/lib/docker|/var"} / node_filesystem_size_bytes < 0.15
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: 'Less than 15% free space on {{ $labels.instance }} {{ $labels.mountpoint }}'
+      - alert: TunnlMemoryLow
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.1
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: 'Less than 10% available memory on {{ $labels.instance }}'
+      - alert: TunnlCPU
+        expr: 1 - avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) > 0.90
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: 'Sustained CPU above 90% on {{ $labels.instance }}'

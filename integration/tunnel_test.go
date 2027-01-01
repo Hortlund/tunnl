@@ -28,6 +28,12 @@ import (
 )
 
 func TestHTTPForwardingAndStableReservation(t *testing.T) {
+	for _, transport := range []string{"quic", "tcp"} {
+		t.Run(transport, func(t *testing.T) { checkHTTPForwarding(t, transport) })
+	}
+}
+
+func checkHTTPForwarding(t *testing.T, transport string) {
 	truncateResponse := make(chan struct{})
 	target := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("X-Target", "reached")
@@ -63,7 +69,12 @@ func TestHTTPForwardingAndStableReservation(t *testing.T) {
 	httpAddr := freeTCPAddr(t)
 	quicAddr := freeUDPAddr(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	service, err := server.New(server.Config{
+	relay, httpsAddr := quicAddr, ""
+	if transport == "tcp" {
+		httpsAddr = freeTCPAddr(t)
+		relay = httpsAddr
+	}
+	service, err := server.New(server.Config{HTTPSAddr: httpsAddr,
 		HTTPAddr:   httpAddr,
 		QUICAddr:   quicAddr,
 		BaseDomain: "tunnl.test",
@@ -86,8 +97,8 @@ func TestHTTPForwardingAndStableReservation(t *testing.T) {
 	clientCtx, stopClient := context.WithCancel(context.Background())
 	defer stopClient()
 	ready := make(chan protocol.Welcome, 1)
-	tunnel, err := client.New(client.Config{
-		Server:             quicAddr,
+	tunnel, err := client.New(client.Config{Transport: transport,
+		Server:             relay,
 		Token:              "integration-secret",
 		Domain:             "stable-name",
 		Target:             targetURL,
@@ -257,7 +268,7 @@ func TestHTTPForwardingAndStableReservation(t *testing.T) {
 	select {
 	case err := <-clientErrors:
 		var applicationError *quic.ApplicationError
-		if !errors.As(err, &applicationError) || !applicationError.Remote {
+		if err == nil || transport == "quic" && (!errors.As(err, &applicationError) || !applicationError.Remote) {
 			t.Fatalf("client did not receive the relay's close: %v", err)
 		}
 	case <-time.After(5 * time.Second):

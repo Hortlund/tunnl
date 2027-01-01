@@ -1,0 +1,13 @@
+[Unit]
+Description=Encrypted relay backup
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/tunnl
+ExecStart=/usr/bin/python3 /opt/tunnl/ops/relay.py backup
+UMask=0077
+TimeoutStartSec=2h
+NoNewPrivileges=yes
+PrivateTmp=yes

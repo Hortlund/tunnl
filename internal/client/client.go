@@ -24,6 +24,8 @@ import (
 )
 
 type Config struct {
+	Transport             string
+	TCPPort               int
 	Server                string
 	Token                 string
 	Domain                string
@@ -91,6 +93,9 @@ func New(config Config) (*Client, error) {
 		return nil, errors.New("target URL cannot include credentials or a fragment")
 	}
 	if err := ValidateRelayAddress(config.Server); err != nil {
+		return nil, err
+	}
+	if err := ValidateTransport(config.Transport, config.TCPPort); err != nil {
 		return nil, err
 	}
 	if config.Logger == nil {
@@ -162,12 +167,7 @@ func (c *Client) Run(ctx context.Context) error {
 	serverName, _, _ := net.SplitHostPort(c.config.Server) // Validated by New.
 	tlsConfig := relayTLS(serverName, c.config.RootCAs)
 	tlsConfig.InsecureSkipVerify = c.config.InsecureSkipVerify // Explicit development-only option.
-	conn, err := quic.DialAddr(ctx, c.config.Server, tlsConfig, &quic.Config{
-		HandshakeIdleTimeout: 10 * time.Second,
-		MaxIdleTimeout:       protocol.QUICIdleTimeout,
-		KeepAlivePeriod:      protocol.QUICKeepAlive,
-		MaxIncomingStreams:   1_000,
-	})
+	conn, err := c.dial(ctx, tlsConfig)
 	if err != nil {
 		return fmt.Errorf("connect to relay: %w", err)
 	}
@@ -212,16 +212,14 @@ func (c *Client) Run(ctx context.Context) error {
 	}
 	var welcome protocol.Welcome
 	if err := protocol.NewControlReader(control).Decode(&welcome); err != nil {
-		var applicationError *quic.ApplicationError
-		if errors.As(err, &applicationError) && applicationError.Remote {
-			switch applicationError.ErrorCode {
-			case protocol.CapacityCode:
-				return ErrCapacity
-			case protocol.RejectedCode:
-				return c.relayRejection(applicationError.ErrorMessage, migrating)
-			case protocol.ReplacedCode:
-				return ErrReplaced
-			}
+		code, message := protocol.RemoteError(err)
+		switch code {
+		case protocol.CapacityCode:
+			return ErrCapacity
+		case protocol.RejectedCode:
+			return c.relayRejection(message, migrating)
+		case protocol.ReplacedCode:
+			return ErrReplaced
 		}
 		return fmt.Errorf("read handshake: %w", err)
 	}
@@ -254,8 +252,7 @@ func (c *Client) Run(ctx context.Context) error {
 	for {
 		stream, err := conn.AcceptStream(ctx)
 		if err != nil {
-			var applicationError *quic.ApplicationError
-			if errors.As(err, &applicationError) && applicationError.Remote && applicationError.ErrorCode == protocol.ReplacedCode {
+			if code, _ := protocol.RemoteError(err); code == protocol.ReplacedCode {
 				return ErrReplaced
 			}
 			select {
@@ -274,7 +271,7 @@ func (c *Client) Run(ctx context.Context) error {
 	}
 }
 
-func (c *Client) heartbeat(ctx context.Context, control *quic.Stream) error {
+func (c *Client) heartbeat(ctx context.Context, control protocol.Stream) error {
 	ticker := time.NewTicker(protocol.HeartbeatInterval)
 	defer ticker.Stop()
 	encoder := json.NewEncoder(control)
@@ -293,7 +290,7 @@ func (c *Client) heartbeat(ctx context.Context, control *quic.Stream) error {
 	}
 }
 
-func (c *Client) handleStream(session context.Context, stream *quic.Stream, welcome protocol.Welcome) {
+func (c *Client) handleStream(session context.Context, stream protocol.Stream, welcome protocol.Welcome) {
 	defer stream.Close()
 	defer stream.CancelRead(1)
 	headerReader := &io.LimitedReader{R: stream, N: protocol.MaxHTTPHeaderBytes}
@@ -408,12 +405,12 @@ func (c *Client) logLocalRequestFailure(ctx context.Context, err error) {
 
 type tunnelRequestBody struct {
 	io.Reader
-	stream *quic.Stream
+	stream protocol.Stream
 }
 
 func (body tunnelRequestBody) Close() error {
-	// The HTTP parser drains unread bodies on Close. Stop the upload at the QUIC stream instead.
-	body.stream.CancelRead(1)
+	// The HTTP parser drains unread bodies on Close. Interrupt the upload locally instead.
+	protocol.StopUpload(body.stream)
 	return nil
 }
 

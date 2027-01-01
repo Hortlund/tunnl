@@ -3,23 +3,25 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>My tunnels · tunnl</title>
+  <title>{{if .Account.ID}}My tunnels · tunnl{{else}}tunnl · Share your local app{{end}}</title>
   <link rel="stylesheet" href="/style.css">
   <script defer src="/app.js"></script>
+  {{block "head" .}}{{end}}
 </head>
 <body>
 <header><nav>
   <a class="brand" href="/"><svg viewBox="0 0 48 48" width="32" height="32" aria-hidden="true"><rect width="48" height="48" rx="12" fill="#655cf4"/><path d="m19 16-8 8 8 8m10-16 8 8-8 8" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>tunnl</a>
+  {{block "links" .}}{{end}}
   {{if .Account.ID}}<span>{{.Account.Email}}</span><form action="/logout" method="post">{{template "accountField" $}}<button class="link">Sign out</button></form>
   {{else}}<a href="https://github.com/Hortlund/tunnl">GitHub ↗</a>{{end}}
 </nav></header>
 {{if not .Account.ID}}
 <main class="welcome">
   <div>
-    <p class="eyebrow">tunnl / {{if .Private}}private relay{{else}}account portal{{end}}</p>
+    {{block "identity" .}}<p class="eyebrow">tunnl / {{if .Private}}private relay{{else}}account portal{{end}}</p>{{end}}
     <h1>Share your local app over HTTPS.</h1>
     <p>Connect a local port, keep a name for your preview and manage access from one place.</p>
-    <a class="primary" href="/login">Sign in or create account <span>→</span></a>
+    <a class="primary" href="/login">{{block "signup" .}}Sign in or create account{{end}} <span>→</span></a>
     <small>{{block "welcome" .}}{{if .Private}}Use an approved email address.{{else}}Use a verified email address.{{end}}{{end}}</small>
   </div>
   <svg class="tunnel" viewBox="0 0 400 400" aria-hidden="true">
@@ -37,6 +39,7 @@
     </g>
   </svg>
 </main>
+{{block "intro" .}}{{end}}
 {{else}}
 <main>
   <div class="row"><h1>My tunnels</h1><a href="/">Refresh ↻</a></div>
@@ -46,12 +49,24 @@
     <div class="row"><code id="secret">{{.Secret}}</code><button data-copy="secret">Copy</button><a href="/">Done</a></div></aside>{{end}}
   {{if .Account.Suspended}}<section><h2>Access suspended</h2><p>Contact the relay operator for help.</p></section>{{end}}
   {{block "plan" .}}{{end}}
+  <section class="traffic">
+    <div class="row"><h2>Outbound traffic</h2><small>Resets {{.Stats.Reset}} at 00:00 UTC</small></div>
+    <div class="row totals"><strong>{{.Stats.Used}}{{if .Stats.Cap}} of {{.Stats.Cap}}{{end}}</strong><span>{{.Stats.Requests}} requests this month</span></div>
+    {{if .Stats.Cap}}<progress aria-label="Monthly outbound traffic" value="{{.Stats.Percent}}" max="100"></progress>
+    <small>{{.Stats.Remaining}} remaining · {{.Stats.Percent}}% used</small>{{end}}
+    {{if .Stats.Warning}}<p class="danger" role="status">{{.Stats.Warning}}</p>{{end}}
+    <div class="charts">
+      <div><h3>This month</h3><div class="bars">{{range .Stats.Daily}}<svg viewBox="0 0 10 100" preserveAspectRatio="none" role="img" aria-label="{{.Label}} · {{.Amount}}"><title>{{.Label}} · {{.Amount}}</title><rect x="0" y="0" width="10" height="{{.Height}}" transform="translate(0 100) scale(1 -1)"/></svg>{{end}}</div><div class="scale"><span>1</span><span>15</span><span>{{len .Stats.Daily}}</span></div></div>
+      <div><h3>Last six months</h3><div class="bars">{{range .Stats.Months}}<svg viewBox="0 0 10 100" preserveAspectRatio="none" role="img" aria-label="{{.Label}} · {{.Amount}}"><title>{{.Label}} · {{.Amount}}</title><rect x="0" y="0" width="10" height="{{.Height}}" transform="translate(0 100) scale(1 -1)"/></svg>{{end}}</div><div class="scale months">{{range .Stats.Months}}<span>{{.Label}}</span>{{end}}</div></div>
+    </div>
+    <details><summary>Daily totals</summary><table><thead><tr><th>Date</th><th>Outbound</th></tr></thead><tbody>{{range .Stats.Daily}}<tr><td>{{.Label}}</td><td>{{.Amount}}</td></tr>{{end}}</tbody></table></details>
+  </section>
   {{if gt .Reserved .Limit}}<p>Only the first {{.Limit}} reserved names in alphabetical order can connect. Release unused names to change which ones are available.</p>{{end}}
   {{if or .Active .Account.Prefix}}
   <section>
     <div class="row">
-      <div><h2>Client token</h2><p>{{if .Account.Prefix}}<code>{{.Account.Prefix}}…</code> · Rotating or revoking disconnects all clients. Reserved names stay yours.{{else}}Create a token, then run these commands to share port 3001.{{end}}</p></div>
-      {{if .Active}}<form method="post" action="/token" {{if .Account.Prefix}}data-confirm="Replace your token and disconnect all clients?"{{end}}>{{template "accountField" $}}<input type="hidden" name="prefix" value="{{.Account.Prefix}}"><button class="primary">{{if .Account.Prefix}}Rotate token{{else}}Create token{{end}}</button></form>{{end}}
+      <div><h2>Client token</h2><p>{{if .Account.Prefix}}<code>{{.Account.Prefix}}…</code> · Rotating or revoking disconnects clients using this token. Reserved names stay yours.{{else}}Create a token, then run these commands to share port 3001.{{end}}</p></div>
+      {{if .Active}}<form method="post" action="/token" {{if .Account.Prefix}}data-confirm="Replace your token and disconnect its clients?"{{end}}>{{template "accountField" $}}<input type="hidden" name="prefix" value="{{.Account.Prefix}}"><button class="primary">{{if .Account.Prefix}}Rotate token{{else}}Create token{{end}}</button></form>{{end}}
       {{if .Account.Prefix}}<form method="post" action="/revoke" data-confirm="Revoke this token and disconnect all clients?">{{template "accountField" $}}<input type="hidden" name="prefix" value="{{.Account.Prefix}}"><button class="danger">Revoke</button></form>{{end}}
     </div>
     {{if .Active}}
@@ -76,8 +91,62 @@
       <input type="hidden" name="revision" value="{{.Revision}}">
       <button class="danger">Release</button>
     </form>{{end}}</div>
+    {{if .Online}}<details><summary>Recent requests</summary>
+      <p>Last 50 completions for this connection. Paths are masked. Query strings, headers and bodies are excluded.</p>
+      {{range .Requests}}<p><code>{{.At.Format "15:04:05"}} UTC · {{.Method}} {{.Route}} · {{.Status}} · {{.Outcome}} · {{.DurationMS}} ms · {{.Bytes}} B {{.Media}}</code></p>{{else}}<p>Waiting for traffic.</p>{{end}}
+    </details>{{end}}
+    {{if and .Revision $.Active}}<details class="rules"><summary>Visitor access{{if .Rule.Password}} · Password protected{{end}}{{if or .Rule.Allow .Rule.Deny}} · IP filters{{end}}{{if .Rule.Expires}} · Expires {{dateInput .Rule.Expires}} UTC{{end}}</summary>
+      <p>For password access use HTTPS and the username <code>tunnl</code>. Denied addresses take priority. Changes disconnect the tunnel.</p>
+      <form class="fields" action="/access" method="post">
+        {{template "accountField" $}}<input type="hidden" name="domain" value="{{.Name}}"><input type="hidden" name="revision" value="{{.Revision}}"><input type="hidden" name="version" value="{{.Rule.Version}}">
+        <label>New password<input type="password" name="password" autocomplete="new-password" minlength="12" maxlength="72" placeholder="{{if .Rule.Password}}Keep current{{else}}Optional{{end}}"></label>
+        {{if .Rule.Password}}<label><input type="checkbox" name="clear" value="yes"> Remove password</label>{{end}}
+        <label>Allow IPs or CIDRs<input name="allow" value="{{.Rule.Allow}}" placeholder="All addresses"></label>
+        <label>Deny IPs or CIDRs<input name="deny" value="{{.Rule.Deny}}" placeholder="Comma-separated"></label>
+        <label>Stop publishing (UTC)<input type="datetime-local" name="expires" value="{{dateInput .Rule.Expires}}"></label>
+        <button>Save access</button>
+      </form>
+    </details>{{end}}
+    {{if and .Revision $.Active (or $.Aliases .Alias)}}
+    <details><summary>Custom domain{{with .Alias}} · {{.}}{{end}}</summary>
+      {{if $.Aliases}}<p>Point your hostname at the relay. Keep a TXT record at <code>_tunnl.your-hostname</code> with the value <code>tunnl={{.Revision}}</code>. TLS is issued automatically on first use.</p>
+      <form class="fields" action="/alias" method="post">{{template "accountField" $}}
+        <input type="hidden" name="domain" value="{{.Name}}"><input type="hidden" name="revision" value="{{.Revision}}">
+        <label>Hostname<input name="host" required placeholder="demo.example.org" value="{{.Alias}}"></label><button>Verify domain</button>
+      </form>{{end}}
+      {{if .Alias}}<form class="fields" method="post" action="/alias">{{template "accountField" $}}<input type="hidden" name="domain" value="{{.Name}}"><input type="hidden" name="revision" value="{{.Revision}}"><button>Remove custom domain</button></form>{{end}}
+    </details>{{end}}
     {{else}}<p>No tunnels yet. Run <code>tunnl http --server {{$.Relay}} --port 3001 --domain=my-demo</code> after setup to reserve a name.</p>{{end}}
   </section>
+  <section>
+    <h2>Device tokens</h2>
+    <p>Give each device a separate token. Revoking a device disconnects only its tunnels.</p>
+    {{range .Stats.Devices}}
+    <div class="row domain"><div><strong>{{.Label}}</strong> · <code>{{.Prefix}}…</code>
+      <p>{{if .Scope}}Only {{.Scope}}{{else}}All tunnels{{end}} · {{if .Expires}}Expires {{dateInput .Expires}} UTC{{else}}No expiry{{end}} · {{if .LastUsed}}Last used {{dateInput .LastUsed}} UTC{{else}}Never used{{end}}</p></div>
+      <form method="post" action="/remove-device" data-confirm="Disconnect this device and revoke its token?">{{template "accountField" $}}<input type="hidden" name="device" value="{{.ID}}"><button class="danger">Revoke device</button></form>
+    </div>{{end}}
+    {{if .Active}}<details><summary>Add a device</summary>
+      <form method="post" action="/device" class="fields">{{template "accountField" $}}
+        <label>Device name<input name="label" placeholder="Work laptop" maxlength="64" required></label>
+        <label>Restrict to a name<input name="scope" placeholder="All names" maxlength="63"></label>
+        <label>Expires (UTC)<input name="expires" type="datetime-local"></label>
+        <button class="primary">Create device token</button>
+      </form>
+    </details>{{end}}
+  </section>
+  <section>
+    <h2>Account settings</h2>
+    <p>{{.Account.Email}} · Update your verified email and sign-in preferences through your identity provider.</p>
+    <details><summary class="danger">Delete account</summary>
+      <p>Cancel active subscriptions first. Deleting your account disconnects every device, removes your tokens and usage history, and retires your names for seven days before others can claim them. Audit and payment records may be retained.</p>
+      <form method="post" action="/delete" class="fields" data-confirm="Permanently delete your account and release every name?">{{template "accountField" $}}
+        <label>Confirm your email<input name="confirm" type="email" required autocomplete="off"></label>
+        <button class="danger">Delete permanently</button>
+      </form>
+    </details>
+  </section>
+  {{block "footer" .}}{{end}}
 </main>
 {{end}}
 </body>

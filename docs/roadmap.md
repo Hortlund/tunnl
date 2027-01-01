@@ -1,37 +1,18 @@
-# tunnl product roadmap
+# Road to 1.0
 
-## 1. Verify WebSocket previews on a deployed relay
+The shared [client](client.md), [access controls](management.md) and [operating tools](operations.md) are available in source. Keep tunnel and management features in this public project. Hosting integrations can set operator-defined limits through the same account interfaces.
 
-Test [WebSocket forwarding](client.md#websocket-previews) from a second device through the public HTTPS endpoint. Edit a Vite module and confirm the browser applies the update over the public `wss://` URL without falling back to the local dev server. Repeat through any reverse proxy used in production.
+## Remaining release checks
 
-The [integration suite](../integration/websocket_test.go) covers local forwarding. Use the [release checklist](releases.md#before-publishing-stable) for published builds and upgrade testing.
+Record the build SHA, environment, date, results and any failure follow-up for each check in the candidate release notes.
 
-## 2. Verify account signup on staging
+- [ ] On staging, verify a browser preview from a second device. Edit a Vite module and confirm hot reload uses the public WebSocket URL. Repeat with UDP blocked and after reconnecting. Include uploads, webhooks, long streams and visitor denials.
+- [ ] Exercise the [portal launch checks](hosting.md#before-opening-registration) with a real OIDC provider. Confirm account isolation, lost-device revocation, suspension, offboarding and abuse response. Verify custom hostname issuance, renewal and removal with staging ACME.
+- [ ] Run a representative sustained load test on the target VM. Record throughput, latency, disk growth, cost and error rates. Confirm an external probe detects failure and an operator receives alerts.
+- [ ] Restore an encrypted off-site backup in isolation and rehearse a failed upgrade. Record recovery time and potential data loss. Confirm no revoked credentials work when ingress reopens.
+- [ ] Complete an independent security review and resolve outstanding release findings. Follow the [candidate and stable release checklist](releases.md#before-publishing-stable) with signed-off build evidence for supported platforms.
+- [ ] Validate onboarding with five first-time users on a provisioned relay. Time from an empty dashboard to a successful public HTTPS response. Aim for four successes within two minutes. Collect opt-in timings and friction points without retaining URLs or credentials.
 
-Use the [hosting checklist](hosting.md#before-opening-registration) with the actual OIDC provider. Verify account isolation, quotas, suspension, credential rotation and an isolated restore. Measure single-node capacity and bandwidth use. Rehearse abuse reports, takedowns, data removal and support.
+## Later
 
-Keep tunnel and management features in this public project. Separate hosting integrations can set operator-defined limits through the same account interfaces.
-
-## 3. Extend operator controls
-
-The [panel and CLI](admin.md#diagnose-and-manage-access) now expose bounded request history, managed token rotation, account suspension, recent access events and authenticated Prometheus metrics.
-
-- Publish example alert rules for quota rejections and resource pressure.
-- Add expiry and individual limits to classic managed credentials. Support multiple independently revocable devices per portal account.
-- Pilot opt-in visitor authentication on named previews. Keep webhook behavior explicit. Test HTTP, uploads, browser WebSockets and non-browser callers.
-- Automate customer offboarding, audit export and retention policies. Protect abandoned names from accidental reassignment.
-
-## Onboarding follow-up
-
-- [ ] **Validate with five first-time users** on a provisioned relay. Start timing when each participant opens the empty dashboard. Stop at their first successful public HTTPS response. Aim for four successes within two minutes. Record opt-in timings and where people needed help, without collecting credentials, URLs or automatic telemetry.
-
-## What would change the order?
-
-| Signal | Decision |
-| --- | --- |
-| Two or more independent pilot teams cannot connect because UDP is blocked | Prioritize a TLS fallback for the client-to-relay connection. Browser WebSockets still depend on QUIC between the client and relay. Test both transports against the same streaming and reconnect suite. |
-| Teams cannot share a preview without access restrictions | Pull visitor access controls forward. Keep unauthenticated sharing an explicit choice for protected projects. |
-| Operators repeatedly need branded URLs | Prototype custom domains with ownership verification, certificate renewal and safe removal before adding another DNS provider. |
-| A measured single-node limit or availability requirement blocks adoption | Benchmark the [current relay](architecture/0001-foundation.md) before introducing PostgreSQL or multi-node routing. A shared database alone cannot route a request to a live QUIC session on another node. |
-
-Defer raw TCP forwarding until a concrete non-HTTP workflow justifies public port allocation and additional abuse controls. Defer request replay until there is a consent, retention and redaction design for sensitive webhook payloads.
+Revisit multi-node routing when measured single-node capacity or availability warrants it. A shared database alone cannot route requests to a live session on another node. Defer raw TCP forwarding until a concrete workflow warrants public port allocation and abuse controls. Request replay needs a separate consent, retention and redaction design.

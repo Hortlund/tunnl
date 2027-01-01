@@ -6,7 +6,7 @@ Use Docker Engine 28.0 or later and the Docker Compose plugin. Basic startup req
 
 Keep the Compose project and its `tunnl-data` volume together. The volume holds the SQLite database, including reservations and managed tokens, and the ACME account and certificate files.
 
-For an optional customer portal, see [Host an account portal](hosting.md). The same volume holds account identities, token hashes and audit events. When upgrading an older Compose installation, [update the environment and UDP port mappings](hosting.md#upgrade-an-existing-compose-installation) before enabling accounts or a custom QUIC endpoint.
+For guided setup, encrypted backups and monitoring, see [Relay operations](operations.md). For an optional customer portal, see [Host an account portal](hosting.md). The same volume holds account identities, token hashes and audit events. When upgrading an older Compose installation, [update the environment and UDP port mappings](hosting.md#upgrade-an-existing-compose-installation) before enabling accounts or a custom QUIC endpoint.
 
 ## Guided install on a fresh server
 
@@ -261,5 +261,5 @@ The rollback snapshot freezes credentials, including the admin and Cloudflare to
 ## Operating limits
 
 - Run one server per tunnel domain and database volume. SQLite and the in-memory connection registry are designed for a single instance.
-- Clients require outbound UDP to the relay. The current transport forwards HTTP and supports streamed responses including server-sent events.
+- Clients prefer UDP. [TCP fallback](client.md) requires direct TLS with ALPN on the HTTPS port. Pass `--tcp-port` when the external TCP and UDP ports differ. The current transport forwards HTTP and supports streamed responses including server-sent events.
 - Use a separate domain for public tunnels when they are operated by untrusted users. Keep the admin panel private.

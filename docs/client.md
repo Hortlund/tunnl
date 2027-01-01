@@ -60,11 +60,26 @@ Run `tunnl configure` again to update your defaults. The client stores settings 
 
 Use either `--port` or `--to` for one tunnel. The client hides target query strings in connection logs and `profile show`. It still forwards the full query and stores it in saved configurations and profiles.
 
+### Choose the relay transport
+
+By default the client attempts QUIC over UDP and switches to TLS 1.3 over TCP if QUIC cannot connect within 2.5 seconds. Both transports support HTTP, uploads, streaming responses and WebSockets. A certificate failure or rejected registration stops fallback. Reconnects try QUIC again.
+
+```bash
+tunnl doctor --transport tcp
+tunnl http --port 3001 --transport tcp
+tunnl http --port 3001 --server relay.example.com:8443 --tcp-port 443
+tunnl http --port 3001 --transport quic --lifetime 30m
+```
+
+Select `auto`, `quic` or `tcp` with `--transport` or `TUNNL_TRANSPORT`. Only use `--tcp-port` when the trusted relay uses a different HTTPS port from its UDP port. The hostname stays the same. The TCP connection negotiates `tunnl-yamux/1` via ALPN on the HTTPS listener. Use direct DNS or a TCP pass-through load balancer for this hostname. An HTTP-only reverse proxy cannot forward this protocol. Older relays support QUIC only.
+
+The optional `--lifetime` duration starts with the connection attempt and includes time spent reconnecting. It also works for `profile run` and `project run`. The client stops at the deadline and retains named reservations. This is a local timer. Set server-side access expiration when a deadline needs to survive a client restart.
+
 ### WebSocket previews
 
 With development builds of both `tunnl` and `tunnld`, WebSockets use the same tunnel as HTTP. For a Vite app running on port 5173, run `tunnl http --port 5173 --verbose` and open the printed HTTPS URL. Edit a module and look for a `101` handshake in the terminal and a hot update in the browser.
 
-Use the public hostname and port for the browser’s `wss://` connection. If the app checks origins, allow the specific public HTTPS origin. A reverse proxy in front of the relay must forward HTTP/1.1 WebSocket upgrades. The client still connects to the relay over QUIC.
+Use the public hostname and port for the browser’s `wss://` connection. If the app checks origins, allow the specific public HTTPS origin. A reverse proxy in front of the relay must forward HTTP/1.1 WebSocket upgrades. The client negotiates its relay transport independently of the browser.
 
 An older peer can return `501` for an upgrade while regular HTTP continues to work. If the local app rejects the handshake, the browser receives its HTTP response. Restarting the tunnel closes open sockets, so the app must reconnect.
 
@@ -92,6 +107,7 @@ Each local probe also honors `TUNNL_RESPONSE_HEADER_TIMEOUT`. If you start your 
 | DNS failed | Verify the relay hostname resolves on this machine. A literal IP address skips the need for a DNS record. |
 | Untrusted certificate | Check the hostname, system clock and certificate chain. Use `--ca-cert file.pem` or `TUNNL_CA_CERT` for a private relay CA. Doctor always verifies trust. Local HTTPS apps use the system trust store. |
 | QUIC inconclusive | Check that the relay is running and its UDP port is published. Try another network. A timeout alone cannot establish that UDP is blocked. |
+| TCP unavailable | Check that the HTTPS listener is reachable, supports tunnel ALPN and uses the selected TCP port. |
 | QUIC rejected | A peer answered. Check that the UDP port serves a compatible tunnld relay. |
 
 Once the checks pass, use the suggested command in the same environment. Replace uppercase placeholders with the values you checked, quoting them for your shell. If you passed `--token`, supply that token through `TUNNL_TOKEN`.
@@ -106,7 +122,7 @@ For example, after checking `tunnl doctor --to http://127.0.0.1:8080 --domain=`,
 | --- | --- |
 | Configuration | `options_invalid`, `settings_invalid`, `token_present`, `token_missing`, `target_valid`, `target_invalid`, `domain_invalid`, `profile_valid`, `profile_invalid`, `domain_conflict` |
 | Local app | `app_reachable`, `app_unreachable`, `app_timeout`, `app_tls_invalid`, `app_skipped` |
-| Relay | `relay_invalid`, `ca_invalid`, `dns_ok`, `dns_failed`, `quic_ok`, `quic_response`, `quic_rejected`, `quic_inconclusive`, `tls_ok`, `tls_untrusted`, `tls_unchecked` |
+| Relay | `relay_invalid`, `ca_invalid`, `dns_ok`, `dns_failed`, `quic_ok`, `quic_response`, `quic_rejected`, `quic_inconclusive`, `tcp_ok`, `tcp_unavailable`, `tls_ok`, `tls_untrusted`, `tls_unchecked` |
 
 ### Watch HTTP requests
 
@@ -155,6 +171,71 @@ Tunnl reconnects automatically after a network interruption. Brief retries are q
 Events show the time and, for profiles and named tunnels, the tunnel name. Redirected output also includes the date and UTC offset. Output uses color on supported terminals and plain text when redirected or when `NO_COLOR=1` is set.
 
 Run `tunnl profile set` again with the same profile and tunnel names to replace that entry. Run `tunnl profile remove checkout api` to delete one saved entry, or `tunnl profile remove checkout` to delete the whole saved profile. An admin can release its server reservations once the tunnels are offline. [Admin guide](admin.md#admin-cli)
+
+### Run a project from one file
+
+A project file lets a team share a set of tunnel definitions without sharing credentials. Review each target before running a file supplied by someone else. A project can expose any HTTP service reachable from your machine. Keep confidential query values out of source control.
+
+Save the following example as `tunnl.json`.
+
+```json
+{
+  "version": 1,
+  "tunnels": [
+    {"name": "web", "port": 3001, "domain": "checkout-web"},
+    {"name": "api", "target": "http://127.0.0.1:8080/v1", "host_header": "api.local"}
+  ]
+}
+```
+
+```bash
+tunnl project check tunnl.json
+tunnl project run tunnl.json --lifetime 30m
+```
+
+The check validates the entire file locally and displays targets with query strings redacted. Run uses your configured relay and token, with the same relay flags as `profile run`. Give each tunnel a unique name, one port or target, and optionally a subdomain and Host header. A project can define up to 64 tunnels in 1 MiB. Account limits still apply. The file cannot configure credentials, trust settings or the relay.
+
+### Run a profile in the background
+
+Use an installed client binary at a stable path. First save a relay and token with `tunnl configure`, review the profile with `tunnl profile show checkout`, then run `tunnl service render checkout`. This prints a service definition for your OS without starting a tunnel. It references the profile by name. The service reads the saved relay and token at startup and ignores inherited relay and token overrides.
+
+**Registering the service shares all tunnels in this profile automatically at login.** Use named tunnels to keep the URLs predictable. Stop any foreground clients using those names first. Review changes to the profile before restarting the service. When using a custom configuration directory, ensure the user service sees that same directory.
+
+#### Linux with systemd
+
+```bash
+mkdir -p "$HOME/.config/systemd/user"
+tunnl service render checkout > "$HOME/.config/systemd/user/tunnl-checkout.service"
+systemctl --user daemon-reload
+systemctl --user enable --now tunnl-checkout.service
+systemctl --user status tunnl-checkout.service
+```
+
+Stop and disable with `systemctl --user disable --now tunnl-checkout.service`. Remove the unit file and reload the user manager when uninstalling.
+
+#### macOS
+
+```bash
+mkdir -p "$HOME/Library/LaunchAgents"
+unit="$HOME/Library/LaunchAgents/com.tunnl.checkout.plist"
+tunnl service render checkout > "$unit"
+plutil -lint "$unit"
+launchctl bootstrap "gui/$(id -u)" "$unit"
+launchctl print "gui/$(id -u)/com.tunnl.checkout"
+```
+
+To stop the service, run `launchctl bootout "gui/$(id -u)" "$unit"`. Remove the plist to prevent future starts at login.
+
+#### Windows PowerShell
+
+```powershell
+$definition = tunnl service render checkout | Out-String
+Register-ScheduledTask -TaskName tunnl-checkout -Xml $definition
+Start-ScheduledTask -TaskName tunnl-checkout
+Get-ScheduledTaskInfo -TaskName tunnl-checkout
+```
+
+Use `Stop-ScheduledTask -TaskName tunnl-checkout` and `Unregister-ScheduledTask -TaskName tunnl-checkout` to stop and remove the current user's task.
 
 ## Public URLs and indexing
 

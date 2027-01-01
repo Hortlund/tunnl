@@ -58,6 +58,9 @@ type Event struct {
 }
 
 func audit(ctx context.Context, tx *sql.Tx, actor, action, target string) error {
+	if name, ok := ctx.Value(actorKey{}).(string); ok && actor == "admin" {
+		actor = name
+	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO audit(at,actor,action,target) VALUES (?,?,?,?)", time.Now().Unix(), actor, action, target); err != nil {
 		return err
 	}
@@ -66,7 +69,10 @@ func audit(ctx context.Context, tx *sql.Tx, actor, action, target string) error 
 }
 
 func (s *Store) Audit(ctx context.Context) ([]Event, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT at,actor,action,target FROM audit ORDER BY id DESC LIMIT 100")
+	return s.auditEvents(ctx, 100)
+}
+func (s *Store) auditEvents(ctx context.Context, limit int) ([]Event, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT at,actor,action,target FROM audit ORDER BY id DESC LIMIT ?", limit)
 	if err != nil {
 		return nil, err
 	}
@@ -91,11 +97,41 @@ func scanAccount(row interface{ Scan(...any) error }) (Account, error) {
 }
 
 func (s *Store) SignIn(ctx context.Context, issuer, identity, email string) (Account, error) {
+	return s.SignInLimited(ctx, issuer, identity, email, "", false, 0)
+}
+
+var ErrSignup = errors.New("signup unavailable")
+
+func (s *Store) SignInLimited(ctx context.Context, issuer, identity, email, peer string, unique bool, daily int) (Account, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Account{}, err
 	}
 	defer tx.Rollback()
+	if unique {
+		var dup bool
+		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM accounts WHERE issuer=? AND email=? COLLATE NOCASE AND identity<>?)", issuer, email, identity).Scan(&dup); err != nil {
+			return Account{}, err
+		}
+		if dup {
+			return Account{}, ErrSignup
+		}
+	}
+	if daily > 0 {
+		var known bool
+		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM accounts WHERE identity=?)", identity).Scan(&known); err != nil {
+			return Account{}, err
+		}
+		if !known {
+			var count int
+			if err = tx.QueryRowContext(ctx, `INSERT INTO signup_limits VALUES(?,?,1) ON CONFLICT(peer,day) DO UPDATE SET count=count+1 RETURNING count`, peer, time.Now().UTC().Format(time.DateOnly)).Scan(&count); err != nil {
+				return Account{}, err
+			}
+			if count > daily {
+				return Account{}, ErrSignup
+			}
+		}
+	}
 	a, err := scanAccount(tx.QueryRowContext(ctx, `INSERT INTO accounts(id,issuer,identity,email) VALUES (?,?,?,?)
  ON CONFLICT(identity) DO UPDATE SET email=excluded.email RETURNING `+accountColumns, rand.Text(), issuer, identity, email))
 	if err != nil {
@@ -121,6 +157,9 @@ func (s *Store) RevokeIdentity(ctx context.Context, identity string) (string, er
 		return "", nil
 	}
 	if err != nil {
+		return "", err
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM devices WHERE account=?", id); err != nil {
 		return "", err
 	}
 	if err = audit(ctx, tx, "oidc", "identity.revoked", id); err != nil {

@@ -154,6 +154,12 @@ jobs:
         if: matrix.arch == 'amd64'
         with:
           node-version: '24'
+      - name: Verify encrypted backup, restore, rollback and alert rules
+        if: matrix.arch == 'amd64'
+        timeout-minutes: 10
+        run: |
+          python3 deploy/ops/drill.py tunnl-server:test
+          sh deploy/ops/monitoring/check.sh
       - name: Rehearse v0.1.0 upgrade, admin actions and rollback
         if: matrix.arch == 'amd64'
         timeout-minutes: 10

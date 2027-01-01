@@ -15,3 +15,5 @@ __pycache__/
 /deploy/certs/
 /deploy/backups/
 /deploy/.update.*/
+/deploy/.relay-*
+/deploy/docker-compose.override.yml

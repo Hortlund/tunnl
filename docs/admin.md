@@ -41,13 +41,16 @@ Run `tunnl --version` on the client first. Diagnostics require v0.3.0 or newer. 
 
 ## Diagnose and manage access
 
-Open **Tunnels → Requests** or run `tunnld admin requests my-demo`. The current connection shows its latest 50 completed requests from a global ring of 2,048. Restarts clear the ring. Results include completion time, method, status, duration, outbound body bytes and outcome. WebSockets appear after closing. The relay excludes paths, queries, bodies, headers and credentials.
+See [Access controls](management.md) for roles, quotas, visitor protection, audit export and account deletion.
+
+Open **Tunnels → Requests** or run `tunnld admin requests my-demo`. The current connection shows its latest 50 completed requests from a global ring of 2,048. Restarts clear the ring. Results include completion time, method, status, duration, outbound body bytes and outcome. WebSockets appear after closing. Only the masked path shape and a fixed media category are shown. Raw paths, queries, bodies, headers and credentials are excluded.
 
 - `upstream` means the app returned a response, including a possible HTTP 502.
 - `client` means the client could not get a response from its local app.
 - `relay` means the relay rejected the request or the stream failed.
 - `canceled` indicates a visitor disconnect or a timed-out write to the visitor. If the visitor left before the relay attempted a response, the dashboard and CLI show a dash and JSON omits `status`. Otherwise the recorded status is the one the relay attempted to send. For example, a failed WebSocket handshake can show `101` with `canceled` if the visitor disconnected, or `relay` if the tunnel closed during the write.
-- `limited` indicates an account request or concurrency limit. Older clients without response metadata show `unknown`.
+- `denied` indicates a failed visitor check.
+- `limited` indicates a request, concurrency or usage limit. A stream interrupted during metering can show `interrupted`. Older clients without response metadata show `unknown`.
 
 In **Access**, review affected active tunnels and names before rotating or revoking a managed token. Rotation preserves the ID and transfers reservations atomically. Save the replacement immediately. Revocation keeps reservations offline until an operator releases them. Bootstrap tokens stay in configuration and have no managed ID. If rotation reports a duplicate bootstrap credential, remove the managed secret from the relay's bootstrap configuration, restart the relay and retry rotation.
 

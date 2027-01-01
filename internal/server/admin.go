@@ -39,6 +39,7 @@ func (m *metrics) counters(active int) admin.Counters {
 }
 
 func (s *Server) Status(ctx context.Context) (admin.Status, error) {
+	releaseTag, _ := s.latest.Load().(string)
 	reservations, err := s.store.CountReservations(ctx)
 	if err != nil {
 		return admin.Status{}, err
@@ -69,7 +70,7 @@ func (s *Server) Status(ctx context.Context) (admin.Status, error) {
 		})
 	}
 	return admin.Status{
-		Version:         version.Version,
+		Latest: releaseTag, Version: version.Version,
 		StartedAt:       s.metrics.startedAt,
 		UptimeSeconds:   int64(time.Since(s.metrics.startedAt).Seconds()),
 		BaseDomain:      s.config.BaseDomain,

@@ -46,3 +46,25 @@ button:hover{background:#eeecfd}
 @keyframes enter{from{opacity:.82;transform:translateY(8px)}}
 @media(max-width:720px){.welcome{grid-template-columns:1fr;gap:12px}.tunnel{max-width:300px;justify-self:center}nav span{order:3;width:100%}main{padding-block:34px}}
 @media(prefers-reduced-motion:reduce){*,.tunnel ellipse{animation:none;transition:none}}
+details{margin-top:16px}
+summary{cursor:pointer;font-weight:600;color:var(--accent)}
+.rules{margin:0 0 12px}
+.fields{display:flex;flex-wrap:wrap;gap:14px;align-items:end;margin-top:16px}
+.fields label{font-size:13px;font-weight:600;flex:1 1 175px;min-width:0}
+.fields input:not([type=checkbox]){display:block;width:100%;margin-top:6px;min-height:44px;font-weight:400}
+.fields input[type=checkbox]{width:auto}
+.traffic progress{height:9px;accent-color:var(--accent);width:100%;display:block;margin:12px 0 4px}
+.traffic h3{font-size:13px;font-weight:600;margin:0 0 10px}
+.totals{margin-top:18px;color:#56617d}
+.totals strong{color:#151c34;font-size:20px;letter-spacing:-.03em}
+.charts{display:grid;grid-template-columns:1.75fr 1fr;gap:26px;margin:22px 0 10px}
+.charts>div,.domain>div{min-width:0;overflow-wrap:anywhere}
+.bars,.scale{display:flex;justify-content:space-between;gap:3px}
+.bars{background:repeating-linear-gradient(to top,#e8ebf3 0 1px,transparent 1px 25%);height:84px}
+.bars svg{flex:1 1 0;min-width:0;height:100%;fill:#675bec}
+.bars svg:hover{fill:#3425aa}
+.scale{font:12px system-ui;color:#56617d;margin-top:6px}
+.months span{flex:1;text-align:center}
+.traffic table{width:100%;text-align:left;font-variant-numeric:tabular-nums}
+.traffic td,.traffic th{border-bottom:1px solid var(--line);padding:4px 0}
+@media(max-width:720px){.charts{grid-template-columns:1fr}.fields input:not([type=checkbox]){font-size:16px}.row>*{max-width:100%}.domain code,section p{overflow-wrap:anywhere}}
