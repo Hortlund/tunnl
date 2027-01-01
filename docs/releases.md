@@ -6,7 +6,7 @@ Versioned releases build and validate the exact commit being released. Once the 
 
 ## Data compatibility for the 1.0 candidate
 
-This checkout migrates SQLite to schema 9 at startup. Save the original volume, configuration and exact image digest first. An older binary cannot read the upgraded schema. Restore the matching pre-upgrade snapshot and binary together on an isolated volume. Reconcile writes, deleted accounts and revoked credentials before routing traffic. Follow the [operations runbook](operations.md) for the rehearsal and record the results against the [remaining release checks](roadmap.md).
+This checkout migrates SQLite to schema 10 at startup for service settings and grant expiry. Save the original volume, configuration and exact image digest first. An older binary cannot read the upgraded schema. Restore the matching pre-upgrade snapshot and binary together on an isolated volume. Reconcile writes, deleted accounts and revoked credentials before routing traffic. Follow the [operations runbook](operations.md) for the rehearsal and record the results against the [remaining release checks](roadmap.md).
 
 ## Upgrading from v0.1.0
 
@@ -41,14 +41,42 @@ Save the backup path printed by the updater. Sign in to the embedded admin panel
 
 In GitHub, open **Actions → Release → Run workflow**, select `main`, and enter a version such as `v1.2.0-rc.1`. The workflow accepts SemVer prereleases such as `-alpha.1`, `-beta.1`, and `-rc.1`. Git tags include the leading `v`, while Docker tags and binary versions omit it. Build metadata with `+` is excluded because it cannot be carried verbatim in a Docker tag.
 
-The workflow defaults to a dry run. Download `release-binaries` and `release-image` from the run to test the archives and OCI image. Verify downloads from the archive directory with `sha256sum -c checksums.txt` on Linux or `shasum -a 256 -c checksums.txt` on macOS. Dry runs create no remote tags or releases. Clear `dry_run` to publish a GitHub prerelease and a versioned image such as `ghcr.io/hortlund/tunnl-server:1.2.0-rc.1`.
+The default dry run leaves three unsigned Actions artifacts for 30 days. It creates no remote tag, release, signature or registry entry. Start from a reviewed checkout on `main`, record its exact commit and use Python 3.11+ and a current authenticated GitHub CLI. Run the download after the workflow succeeds, setting `RUN_ID` to the number from the Actions run URL.
 
 ```sh
-gh workflow run release.yml --ref main -f tag=v1.2.0-rc.1
-gh workflow run release.yml --ref main -f tag=v1.2.0-rc.1 -f dry_run=false
+tag=v1.0.0-rc.1
+source_sha=$(git rev-parse HEAD)
+gh workflow run release.yml --ref main -f tag="$tag" -f source_sha="$source_sha"
+gh run download "${RUN_ID:?set RUN_ID}" --dir candidate \
+  -n release-binaries -n release-image -n release-evidence
+python3 scripts/release.py verify-dry-run "$tag" "$source_sha" candidate
 ```
 
 By default the workflow uses the commit on `main` at dispatch time. Set `source_sha` to a full commit SHA to release a different commit on `main` or the matching `release/<major>.<minor>` branch. Select a commit that includes the release tooling.
+
+Dry-run verification checks internal consistency. Confirm the repository, run, source and workflow revision independently. Repeat the rehearsal after every source change. To publish a signed prerelease from the reviewed source, run `gh workflow run release.yml --ref main -f tag="$tag" -f source_sha="$source_sha" -f dry_run=false`. This rebuilds artifacts, so verify the published candidate separately.
+
+## Verify a signed release
+
+Use the verifier from a trusted checkout. Supply the reviewed source SHA independently of the downloaded receipt. Download into an empty directory.
+
+```sh
+gh release download "$tag" --repo Hortlund/tunnl --dir published
+python3 scripts/release.py verify-release "$tag" "$source_sha" published
+```
+
+The verifier requires a [GitHub artifact attestation](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations) for `release-manifest.json`. It calls [gh attestation verify](https://cli.github.com/manual/gh_attestation_verify) with the detached Sigstore bundle in `provenance.sigstore.json`. The signing identity must be the repository's Release workflow on a GitHub-hosted runner at `main` or the exact tag. Protect both the workflow and release tags. Dispatch may build a different commit from the workflow revision, so the signed manifest separately binds the selected source SHA, tag, digest-pinned image, twelve archives, checksums and native SBOM. The verifier compares the receipt and every file digest against that manifest. Deploy the printed image reference by digest. Older unsigned releases cannot pass this check. Run it explicitly before installation.
+
+The same signed SLSA statement includes the individual artifact digests and the OCI index. For a single archive, verify it directly using the exact workflow identity for a manually dispatched build. For a tag-triggered build, replace `refs/heads/main` with `refs/tags/$tag`.
+
+```sh
+gh attestation verify "published/tunnl_${tag#v}_linux_amd64.tar.gz" \
+  --bundle published/provenance.sigstore.json --repo Hortlund/tunnl \
+  --cert-identity "https://github.com/Hortlund/tunnl/.github/workflows/release.yml@refs/heads/main" \
+  --deny-self-hosted-runners
+```
+
+`native.cdx.json` contains a CycloneDX 1.6 inventory of each executable, Go standard library and linked modules. Both Linux platforms include [BuildKit attestations](https://docs.docker.com/build/metadata/attestations/) with SPDX inventories and SLSA provenance. The workflow checks the platform digests, configuration labels, layers and attached statements before signing the index. Only the signing job has OIDC and attestation write permissions. No long-lived signing key is needed.
 
 ## Fix a candidate
 
@@ -71,7 +99,7 @@ Release CI scans both native Linux image builds from the selected source. A fixa
 
 ## Publish stable
 
-Set `promote_from` to the published candidate you tested. The workflow resolves its Git tag and checks its release metadata, then builds stable artifacts from that same source commit with the stable version embedded. Leave `source_sha` empty when promoting.
+Set `promote_from` to the published candidate you tested. The workflow verifies its tag, signed manifest, image receipt and GitHub asset digests, then builds stable artifacts from that same source commit with the stable version embedded. Leave `source_sha` empty when promoting.
 
 ```sh
 gh workflow run release.yml --ref main -f tag=v1.2.0 -f promote_from=v1.2.0-rc.2 -f dry_run=false
@@ -84,7 +112,7 @@ Prereleases publish only an exact image tag. Stable releases publish the exact v
 ## Recover from a failed run
 
 - If validation or a build fails, fix the source and use the next unused candidate tag. An existing tag always points to the same commit.
-- If publication fails on the tested commit, rerun the failed jobs while the build artifacts are available. The release workflow retains them for 30 days. If they have expired or were deleted, rerun all jobs to rebuild them. If GitHub has closed the rerun window, dispatch the same tag again and select the original source or promotion candidate.
+- If publication fails on the tested commit, rerun only failed jobs while the original artifacts and signature are available. The release workflow retains them for 30 days. A rebuild may change the OCI digest or signature. If the original files are unavailable and an existing version would conflict, use the next unused version.
 - Publication records the verified image digest before pushing the versioned image. A retry reuses a matching receipt and can replace an incomplete upload using the verified archive. Published releases keep their existing notes and assets, and a mismatch stops publication. Use a new version to publish different content. A retry can also repair the stable image channels using the published release metadata.
 - If a published version needs a code fix, release the next candidate or stable patch. Roll back a deployment by selecting the previous exact image tag or digest.
 - On the first GHCR publication, confirm that the package is linked to this repository and that its visibility matches how hosts pull it. Hosts pulling private packages need registry credentials. [GitHub package permissions](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)

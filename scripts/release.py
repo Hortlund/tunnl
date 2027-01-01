@@ -8,8 +8,13 @@ import re
 import subprocess
 import sys
 import tarfile
+import tempfile
+import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
+
+import release_evidence as evidence
+from release_evidence import ReleaseError
 
 TAG_PATTERN = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?")
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
@@ -18,8 +23,11 @@ IMAGE_PLATFORMS = {("linux", "amd64"), ("linux", "arm64")}
 NATIVE_SYSTEMS = {"darwin": "tar.gz", "linux": "tar.gz", "windows": "zip"}
 
 
-class ReleaseError(Exception):
-    pass
+REPOSITORY = "Hortlund/tunnl"
+
+
+def image_name(repository):
+    return f"ghcr.io/{repository.lower()}-server"
 
 
 @dataclass(frozen=True)
@@ -133,6 +141,7 @@ def plan():
         receipt = release_receipt(candidate.tag)
         if receipt["tag"] != candidate.tag or receipt["commit"] != source:
             raise ReleaseError("The candidate tag does not match its published release metadata.")
+        verify_published(candidate, source, status["assets"], receipt)
     if not source or git_ref(source) != source:
         raise ReleaseError("The selected source commit does not exist.")
     if (existing and existing != source) or (event in ("push", "release") and source != event_commit):
@@ -144,6 +153,7 @@ def plan():
     timestamp = read("git", "show", "-s", "--format=%ct", source)
     date = datetime.fromtimestamp(int(timestamp), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     outputs = {"tag": target.tag, "version": target.version, "source_sha": source, "build_date": date, "promoted_from": candidate_tag}
+    outputs["image"] = image_name(os.environ.get("GITHUB_REPOSITORY", REPOSITORY))
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
         for name, value in outputs.items():
             output.write(f"{name}={value}\n")
@@ -177,27 +187,68 @@ def check_image_config(config, platform, target, source):
         raise ReleaseError(f"The OCI image does not identify version {target} at commit {source}.")
 
 
+def check_attestations(index, images, blob):
+    required = {image: {"sbom", "provenance"} for image in images.values()}
+    for desc in index["manifests"]:
+        if desc["digest"] in required:
+            continue
+        annotations = desc.get("annotations", {})
+        subject = annotations.get("vnd.docker.reference.digest")
+        if annotations.get("vnd.docker.reference.type") != "attestation-manifest" or subject not in required:
+            raise ReleaseError("Unexpected OCI attestation manifest.")
+        attachment = blob(desc["digest"])
+        blob(attachment["config"]["digest"])
+        for layer in attachment["layers"]:
+            statement = blob(layer["digest"])
+            kind = statement["predicateType"]
+            if (layer["mediaType"] != "application/vnd.in-toto+json"
+                    or layer["annotations"]["in-toto.io/predicate-type"] != kind
+                    or not any(s["digest"].get("sha256") == subject[7:] for s in statement["subject"])):
+                raise ReleaseError("OCI attestation does not match its platform image.")
+            data = statement["predicate"]
+            if kind == "https://spdx.dev/Document" and data.get("spdxVersion") and data.get("packages"):
+                required[subject].discard("sbom")
+            elif kind == "https://slsa.dev/provenance/v1" and data.get("buildDefinition") and data.get("runDetails"):
+                required[subject].discard("provenance")
+    if any(required.values()):
+        raise ReleaseError("Each platform image must include an SPDX SBOM and SLSA build provenance.")
+
+
 def verify_image(path, version, source):
     with tarfile.open(path, "r:") as archive:
+        names = archive.getnames()
+        if len(set(names)) != len(names):
+            raise ReleaseError("Duplicate OCI archive entry.")
+
         def entry(name):
+            if not archive.getmember(name).isfile():
+                raise ReleaseError("Expected a regular file in the OCI archive.")
             with archive.extractfile(name) as file:
                 return file.read()
 
-        def blob(reference):
+        def blob_bytes(reference):
             if not DIGEST_PATTERN.fullmatch(reference):
                 raise ReleaseError("Invalid OCI digest.")
             data = entry(f"blobs/{reference.replace(':', '/', 1)}")
             if digest(data) != reference:
                 raise ReleaseError(f"Invalid digest for OCI blob {reference}.")
-            return json.loads(data)
+            return data
+
+        def blob(reference):
+            return json.loads(blob_bytes(reference))
 
         layout = json.loads(entry("index.json"))
         if len(layout["manifests"]) != 1:
             raise ReleaseError("Expected one multi-architecture image index in the OCI archive.")
         index_digest = layout["manifests"][0]["digest"]
-        for platform, image in image_descriptors(blob(index_digest)).items():
+        index = blob(index_digest)
+        images = image_descriptors(index)
+        for platform, image in images.items():
             manifest = blob(image)
             check_image_config(blob(manifest["config"]["digest"]), platform, version, source)
+            for layer in manifest["layers"]:
+                blob_bytes(layer["digest"])
+        check_attestations(index, images, blob)
     return index_digest
 
 
@@ -262,7 +313,7 @@ def uploaded_asset_names(assets):
 
 
 def missing_release_assets(version, assets):
-    expected = {*archive_names(version), "checksums.txt", "release.json"}
+    expected = {*archive_names(version), "checksums.txt", "release.json", evidence.MANIFEST, evidence.SBOM, evidence.BUNDLE}
     return expected - uploaded_asset_names(assets)
 
 
@@ -279,8 +330,57 @@ def package_files(version, directory):
     checksummed = {name for _, name in hashes}
     if not all(path.is_file() for path in expected) or checksummed != set(names) or len(hashes) != len(names):
         raise ReleaseError("Expected all 12 native archives and their checksums.")
-    subprocess.run(["sha256sum", "--check", checksum.name], cwd=directory, check=True)
+    if {name: value for value, name in hashes} != {p.name: evidence.file_digest(p)[7:] for p in expected}:
+        raise ReleaseError("Native archive checksum mismatch.")
     return [*expected, checksum]
+
+
+def signed_assets(target, source, image, binaries, directory=Path("release-evidence"), *, dry_run=False, repository=REPOSITORY):
+    files = {path.name: evidence.file_digest(path) for path in [*binaries, directory / evidence.SBOM]}
+    metadata = {"tag": target.tag, "commit": source, "image": image}
+    evidence.validate(directory, metadata, files, repository, dry_run=dry_run)
+    return [directory / name for name in (evidence.MANIFEST, evidence.SBOM, evidence.BUNDLE)]
+
+
+def verify_published(target, source, assets, receipt):
+    repository = os.environ["GITHUB_REPOSITORY"]
+    receipt_digest(receipt, target.tag, source, image_name(repository))
+    digests = {asset["name"]: asset["digest"] for asset in assets if asset["state"] == "uploaded"}
+    files = {name: digests[name] for name in [*archive_names(target.version), "checksums.txt", evidence.SBOM]}
+    with tempfile.TemporaryDirectory() as work:
+        run("gh", "release", "download", target.tag, "--dir", work,
+            "--pattern", evidence.MANIFEST, "--pattern", evidence.BUNDLE)
+        metadata = {"tag": target.tag, "commit": source, "image": receipt["image"]}
+        evidence.validate(Path(work), metadata, files, repository)
+
+
+def verify_uploaded_files(paths, assets):
+    digests = {a["name"]: a.get("digest") for a in assets if a["state"] == "uploaded"}
+    for path in paths:
+        if digests.get(path.name) != evidence.file_digest(path):
+            raise ReleaseError(f"GitHub asset digest mismatch for {path.name}.")
+
+
+def process_artifacts(tag, source, root, *, create=False, dry_run=False, repository=REPOSITORY):
+    target = parse_tag(tag)
+    if not SHA_PATTERN.fullmatch(source):
+        raise ReleaseError("Expected the full reviewed source SHA.")
+    staged = create or dry_run
+    directory = root / "release-evidence" if staged else root
+    binaries = package_files(target.version, root / "release-binaries" if staged else root)
+    image = image_name(repository)
+    if staged:
+        index = verify_image(root / "release-image/tunnld.oci.tar", target.version, source)
+    else:
+        receipt = json.loads((root / "release.json").read_text())
+        index = receipt_digest(receipt, tag, source, image)
+    reference = f"{image}@{index}"
+    if create:
+        evidence.create(directory, binaries, target, source, reference)
+        return
+    signed_assets(target, source, reference, binaries, directory, dry_run=dry_run, repository=repository)
+    status = "Unsigned dry run" if dry_run else "Signed release"
+    print(f"{status} verified for {tag} at {source} with {reference}")
 
 
 def upload_published_assets(target, paths, release_id):
@@ -322,8 +422,8 @@ def publish():
         if remote_tag_commit(candidate) != source:
             raise ReleaseError("The promotion candidate moved after the build was planned.")
 
-    repository = os.environ["GITHUB_REPOSITORY"].lower()
-    image = f"ghcr.io/{repository}-server"
+    repository = os.environ["GITHUB_REPOSITORY"]
+    image = image_name(repository)
     version_tag = f"{image}:{target.version}"
     entries = releases()
     existing = next((release for release in entries if release["tag_name"] == target.tag), None)
@@ -347,6 +447,7 @@ def publish():
         index_digest = digest(raw)
         if index_digest != previous_digest:
             raise ReleaseError("The versioned image tag has changed since this release was published.")
+        verify_published(target, source, existing["assets"], previous)
         print(f"{target.tag} is already published. Checking release channels.")
     else:
         directory = Path("release-binaries")
@@ -354,10 +455,11 @@ def publish():
         archive = Path("release-image/tunnld.oci.tar")
         candidate_digest = verify_image(archive, target.version, source)
         index_digest = candidate_digest if raw is None else digest(raw)
-        if index_digest not in (candidate_digest, previous_digest):
+        if index_digest != candidate_digest:
             raise ReleaseError(f"{version_tag} points to {index_digest}, which does not match a verified release image.")
         if published and previous_digest and index_digest != previous_digest:
             raise ReleaseError("The image does not match the published release receipt.")
+        assets = assets + signed_assets(target, source, f"{image}@{index_digest}", assets, repository=repository)
         if not published:
             ensure_remote_tag(target.tag, source, create=True)
         if not existing:
@@ -385,8 +487,6 @@ def publish():
             run("gh", "release", "upload", target.tag, *(str(path) for path in assets), "--clobber")
         raw = inspect_manifest(version_tag, allow_missing=True)
         if raw is None:
-            if candidate_digest != index_digest:
-                raise ReleaseError("The recorded release image disappeared from the registry during publication.")
             copy_image(f"oci-archive:{archive}", version_tag)
             raw = inspect_manifest(version_tag)
         if digest(raw) != index_digest:
@@ -398,6 +498,7 @@ def publish():
             check_image_config(config, platform, target.version, source)
         status = json.loads(read("gh", "release", "view", target.tag, "--json", "assets"))
         check_release_assets(target.version, status["assets"])
+        verify_uploaded_files(assets, status["assets"])
         if not published:
             latest = str("latest" in stable_aliases(target, published_versions(entries))).lower()
             prerelease = str(bool(target.suffix)).lower()
@@ -414,11 +515,17 @@ if __name__ == "__main__":
             plan()
         elif sys.argv[1:] == ["publish"]:
             publish()
+        elif sys.argv[1:] == ["evidence"]:
+            process_artifacts(os.environ["RELEASE_TAG"], os.environ["RELEASE_SOURCE"], Path("."),
+                              create=True, repository=os.environ["GITHUB_REPOSITORY"])
+        elif len(sys.argv) == 5 and sys.argv[1] in ("verify-release", "verify-dry-run"):
+            process_artifacts(sys.argv[2], sys.argv[3], Path(sys.argv[4]), dry_run=sys.argv[1] == "verify-dry-run")
         elif len(sys.argv) == 3 and sys.argv[1] == "verify-image":
             print(verify_image(sys.argv[2], os.environ["RELEASE_VERSION"], os.environ["RELEASE_SOURCE"]))
         elif len(sys.argv) == 3 and sys.argv[1] == "verify-binaries":
             package_files(os.environ["RELEASE_VERSION"], Path(sys.argv[2]))
         else:
-            raise ReleaseError("Usage: release.py plan | publish | verify-image OCI_ARCHIVE | verify-binaries DIRECTORY")
-    except (ReleaseError, subprocess.CalledProcessError, KeyError, ValueError, OSError, tarfile.TarError) as exc:
+            raise ReleaseError("Usage: release.py plan | publish | evidence | verify-image OCI_ARCHIVE | "
+                               "verify-binaries DIRECTORY | {verify-release,verify-dry-run} TAG SOURCE_SHA DIRECTORY")
+    except (ReleaseError, subprocess.CalledProcessError, KeyError, ValueError, OSError, tarfile.TarError, zipfile.BadZipFile) as exc:
         sys.exit(f"Release failed: {exc}")
