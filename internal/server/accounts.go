@@ -84,6 +84,7 @@ var errLimit = errors.New("account reservation limit reached")
 var errCapacity = errors.New("account tunnel limit reached")
 
 type usage struct {
+	shared     atomic.Bool
 	db         *store.Store
 	owner      string
 	monthly    atomic.Int64

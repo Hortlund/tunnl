@@ -43,6 +43,7 @@ var (
 )
 
 type Config struct {
+	Abuse              AbusePolicy
 	CustomDomains      bool
 	AuditDays          int
 	AdminUsers         string
@@ -76,6 +77,7 @@ type Config struct {
 }
 
 type Server struct {
+	abuse             abuseMonitor
 	latest            atomic.Value
 	managed           map[string]*usage // guarded by tokenMu
 	history           history
@@ -111,6 +113,9 @@ func newServer(config Config, checkOnly bool) (*Server, error) {
 		return nil, err
 	}
 	config.BaseDomain = baseDomain
+	if err := config.Abuse.validate(); err != nil {
+		return nil, err
+	}
 	if config.AuditDays == 0 {
 		config.AuditDays = 90
 	}
@@ -281,6 +286,15 @@ func validateListeners(config Config) error {
 func (s *Server) Close() error { return s.store.Close() }
 
 func (s *Server) Run(ctx context.Context) error {
+	return s.RunWithListeners(ctx, nil)
+}
+
+// Addresses holds the actual local endpoints, including ephemeral ports.
+type Addresses struct{ HTTP, HTTPS, QUIC, Admin string }
+
+// RunWithListeners calls listening once all requested sockets have bound.
+// The callback must return promptly. Use the readiness probe for health.
+func (s *Server) RunWithListeners(ctx context.Context, listening func(Addresses)) error {
 	certificateSource, err := tlsutil.NewSource(ctx, tlsutil.Options{
 		CertPath:           s.config.TLSCert,
 		KeyPath:            s.config.TLSKey,
@@ -301,6 +315,9 @@ func (s *Server) Run(ctx context.Context) error {
 	s.metrics.sample(s.registry.count())
 	go s.sampleMetrics(metricsCtx)
 	go s.housekeeping(metricsCtx)
+	if s.config.Abuse.Mode != "off" {
+		go s.abuse.run(metricsCtx)
+	}
 	if s.portal != nil {
 		go s.portal.run(metricsCtx)
 	}
@@ -323,23 +340,30 @@ func (s *Server) Run(ctx context.Context) error {
 	defer listener.Close()
 
 	handler := s.routes()
+	bound := Addresses{QUIC: listener.Addr().String()}
 	var servers []*http.Server
+	var targets []*string
+	addServer := func(target *string, srv *http.Server) {
+		targets = append(targets, target)
+		servers = append(servers, srv)
+	}
 	if s.config.HTTPAddr != "" {
-		servers = append(servers, &http.Server{Addr: s.config.HTTPAddr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second})
+		addServer(&bound.HTTP, &http.Server{Addr: s.config.HTTPAddr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second})
 	}
 	if s.config.HTTPSAddr != "" {
-		servers = append(servers, &http.Server{Addr: s.config.HTTPSAddr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, TLSConfig: certificateSource.TLSConfig(tls.VersionTLS12)})
+		addServer(&bound.HTTPS, &http.Server{Addr: s.config.HTTPSAddr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, TLSConfig: certificateSource.TLSConfig(tls.VersionTLS12)})
 	}
 	if s.config.AdminAddr != "" {
-		servers = append(servers, &http.Server{Addr: s.config.AdminAddr, Handler: s.admin, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: adminReadTimeout, WriteTimeout: adminWriteTimeout, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10})
+		addServer(&bound.Admin, &http.Server{Addr: s.config.AdminAddr, Handler: s.admin, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: adminReadTimeout, WriteTimeout: adminWriteTimeout, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10})
 	}
 	listeners := make([]net.Listener, 0, len(servers))
-	for _, httpServer := range servers {
+	for i, httpServer := range servers {
 		tcpListener, err := net.Listen("tcp", httpServer.Addr)
 		if err != nil {
 			return fmt.Errorf("listen on %s: %w", httpServer.Addr, err)
 		}
 		defer tcpListener.Close()
+		*targets[i] = tcpListener.Addr().String()
 		listeners = append(listeners, tcpListener)
 	}
 
@@ -365,7 +389,10 @@ func (s *Server) Run(ctx context.Context) error {
 		}()
 	}
 
-	s.logger.Info("tunnl server started", "http", s.config.HTTPAddr, "https", s.config.HTTPSAddr, "quic", s.config.QUICAddr, "admin", s.config.AdminAddr, "base_domain", s.config.BaseDomain)
+	if listening != nil {
+		listening(bound)
+	}
+	s.logger.Info("tunnl server started", "http", bound.HTTP, "https", bound.HTTPS, "quic", bound.QUIC, "admin", bound.Admin, "base_domain", s.config.BaseDomain)
 	shutdown := func() {
 		stopAccepting()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -772,7 +799,19 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 		result.Status = status
 		http.Error(writer, message, status)
 	}
+	if wait := s.visitorDelay(value, request.RemoteAddr, false, started); wait > 0 {
+		writer.Header().Set("Cache-Control", "private, no-store")
+		writer.Header().Set("Retry-After", fmt.Sprint((wait+time.Second-1)/time.Second))
+		s.metrics.abuseBlocked.Add(1)
+		s.metrics.otherResponses.Add(1)
+		result.Outcome = "blocked"
+		reject("visitor temporarily limited", http.StatusTooManyRequests)
+		return
+	}
 	if code := value.access.authorize(writer, request); code != 0 {
+		if code != http.StatusGone {
+			s.visitorDelay(value, request.RemoteAddr, true, time.Now())
+		}
 		writer.Header().Set("Cache-Control", "private, no-store")
 		result.Outcome = "denied"
 		s.metrics.otherResponses.Add(1)
@@ -781,6 +820,7 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 	}
 	if u := value.usage; u != nil {
 		if !u.acquire() {
+			s.visitorDelay(value, request.RemoteAddr, true, time.Now())
 			s.metrics.otherResponses.Add(1)
 			s.metrics.limitedRequests.Add(1)
 			result.Outcome = "limited"
@@ -940,6 +980,9 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 		result.Outcome = "client"
 	}
 	if originResponse {
+		if value.reportsResponseSource && result.Status >= 200 && result.Status < 400 {
+			value.usage.markShared(request.Context())
+		}
 		s.metrics.originResponses.Add(1)
 	} else {
 		s.metrics.otherResponses.Add(1)
@@ -965,6 +1008,9 @@ func (s *Server) serveWebSocket(writer http.ResponseWriter, value *session, stre
 	}
 	s.metrics.originResponses.Add(1)
 	result.Outcome = "upstream"
+	if value.reportsResponseSource {
+		value.usage.markShared(session)
+	}
 	ctx, cancel := context.WithCancel(session)
 	defer cancel()
 	socket := &publicWebSocket{ctx: ctx, cancel: cancel, usage: value.usage, Reader: buffered.Reader, WriteCloser: conn, metrics: s.metrics}

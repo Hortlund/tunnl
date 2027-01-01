@@ -4,15 +4,18 @@ This runbook targets one Linux host with Python 3.10+, Docker Engine 28+ and Doc
 
 ## First run
 
-Copy the reviewed `deploy/` directory, including `ops/`, to a clean `/opt/tunnl`. Complete [DNS and firewall setup](production.md#1-set-up-dns-and-firewall-rules). The wizard asks for a versioned image, TLS setup and optional OIDC. It refuses to overwrite an existing environment. It generates separate admin and metrics tokens. Keep the environment file in a secrets manager with recovery access restricted to operators.
+Complete [DNS and firewall setup](production.md#1-set-up-dns-and-firewall-rules). From a reviewed checkout, run `make deploy` for a fresh host. With only the `deploy/` directory copied to `/opt/tunnl`, use the equivalent command below.
 
 ```sh
 cd /opt/tunnl
-python3 ops/setup.py
-docker compose config --quiet
-docker compose run --rm --no-deps tunnld --check-config
-docker compose up -d --wait --wait-timeout 240
+python3 ops/launch.py deploy
 ```
+
+If `.env` is missing, the interactive wizard asks for a versioned image, TLS setup and optional OIDC. It generates separate admin and metrics tokens. For manual TLS, prepare `certs/fullchain.pem` and `certs/privkey.pem` first. Keep a restricted recovery copy of the environment. The wizard never replaces an existing file.
+
+To prepare without starting listeners, run `python3 ops/setup.py` separately and then `python3 ops/launch.py validate` in the deployment directory. From the repository root, `make validate` uses `deploy/.env`. Use a file with mode 0600, one assignment per line, and an explicit `TUNNL_IMAGE`. Prefer the [verified release digest](releases.md#verify-a-signed-release). The helper rejects `latest` and placeholder domains. It uses cached images when available and can pull a missing image from an explicit registry. Build or pull local tags first.
+
+Validation resolves Compose settings, checks port exposure and runs the image's configuration check on temporary storage with external networking disabled. It mounts manual certificates read-only and leaves live SQLite storage untouched. Validate DNS, provider credentials and the actual database separately. An initial deploy also waits up to four minutes for container health. Repeating the command against the same healthy configuration leaves the container intact. Configuration drift, an unhealthy container or a retained data volume requires investigation. Preserve existing volumes and use [the upgrade and recovery procedure](#deploy-restore-and-rollback) for existing installations.
 
 Open an SSH tunnel to host loopback port 9090. Retrieve the admin token from your secrets manager. Keep port 9090 and the Compose network private. The wizard binds the published port to loopback, while the listener inside the container accepts other clients on its network. Restrict Docker access to trusted administrators.
 

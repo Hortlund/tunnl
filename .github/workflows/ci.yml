@@ -55,6 +55,8 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test -mod=readonly ./...
+      - name: Rehearse released CLI self-update in an isolated home
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/compatibility.py self-update
 
   snapshot:
     if: inputs.source_sha == ''
@@ -163,22 +165,20 @@ jobs:
         run: |
           python3 deploy/ops/drill.py tunnl-server:test
           sh deploy/ops/monitoring/check.sh
-      - name: Rehearse v0.1.0 upgrade, admin actions and rollback
+      - name: Rehearse v0.1.0 and v0.3.0 upgrades, admin actions and rollback
         if: matrix.arch == 'amd64'
         timeout-minutes: 10
         run: |
           fixture=$(mktemp -d)
-          archive=tunnl_0.1.0_linux_amd64.tar.gz
-          curl --retry 3 -fsSL "https://github.com/Hortlund/tunnl/releases/download/v0.1.0/$archive" -o "$fixture/$archive"
-          echo "1a6fe0706f5915dc013b0be398dbb0de2bb3ce07be3377a6d2f0c641988a3637  $fixture/$archive" | sha256sum -c -
-          tar -xzf "$fixture/$archive" -C "$fixture" tunnl
+          python3 scripts/compatibility.py self-update
           go build -mod=readonly -o "$fixture/tunnl-next" ./cmd/tunnl
           npm install --prefix "$fixture" --ignore-scripts --no-save playwright@1.65.2
           export NODE_PATH="$fixture/node_modules"
           export TUNNL_SMOKE_CHROMIUM="$(command -v google-chrome)"
           make docs
           node site/test.cjs
-          python3 deploy/upgrade_smoke.py tunnl-server:test "$fixture/tunnl" "$fixture/tunnl-next"
+          TUNNL_PORTAL_BROWSER=1 go test -mod=readonly -count=1 -run '^TestPortalBrowser$' ./internal/server
+          python3 scripts/compatibility.py relay tunnl-server:test "$fixture/tunnl-next"
 
       - name: Save searchable documentation
         if: matrix.arch == 'amd64'

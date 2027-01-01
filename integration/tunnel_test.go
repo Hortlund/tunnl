@@ -66,13 +66,12 @@ func checkHTTPForwarding(t *testing.T, transport string) {
 	}))
 	defer target.Close()
 
-	httpAddr := freeTCPAddr(t)
-	quicAddr := freeUDPAddr(t)
+	httpAddr := loopback
+	quicAddr := loopback
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	relay, httpsAddr := quicAddr, ""
+	httpsAddr := ""
 	if transport == "tcp" {
-		httpsAddr = freeTCPAddr(t)
-		relay = httpsAddr
+		httpsAddr = loopback
 	}
 	service, err := server.New(server.Config{HTTPSAddr: httpsAddr,
 		HTTPAddr:   httpAddr,
@@ -90,7 +89,11 @@ func checkHTTPForwarding(t *testing.T, transport string) {
 	serverCtx, stopServer := context.WithCancel(context.Background())
 	defer stopServer()
 	serverErrors := make(chan error, 1)
-	go func() { serverErrors <- service.Run(serverCtx) }()
+	httpAddr, httpsAddr, quicAddr = startRelay(t, serverCtx, service, serverErrors)
+	relay := quicAddr
+	if transport == "tcp" {
+		relay = httpsAddr
+	}
 	waitForHealth(t, httpAddr)
 
 	targetURL := targetURL(t, target.URL)
@@ -318,7 +321,7 @@ func TestTunnelOriginResponseMetrics(t *testing.T) {
 	}))
 	defer target.Close()
 
-	httpAddr, quicAddr := freeTCPAddr(t), freeUDPAddr(t)
+	httpAddr, quicAddr := loopback, loopback
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	const token = "integration-secret"
 	service, err := server.New(server.Config{
@@ -332,7 +335,7 @@ func TestTunnelOriginResponseMetrics(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	serverErrors := make(chan error, 1)
-	go func() { serverErrors <- service.Run(ctx) }()
+	httpAddr, _, quicAddr = startRelay(t, ctx, service, serverErrors)
 	defer func() {
 		cancel()
 		if err := <-serverErrors; err != nil {
@@ -419,8 +422,8 @@ func TestTunnelOriginResponseMetrics(t *testing.T) {
 }
 
 func TestHeartbeatTimeoutDisconnectsClient(t *testing.T) {
-	httpAddr := freeTCPAddr(t)
-	quicAddr := freeUDPAddr(t)
+	httpAddr := loopback
+	quicAddr := loopback
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	service, err := server.New(server.Config{
 		HTTPAddr:         httpAddr,
@@ -438,7 +441,7 @@ func TestHeartbeatTimeoutDisconnectsClient(t *testing.T) {
 	serverCtx, stopServer := context.WithCancel(context.Background())
 	defer stopServer()
 	serverErrors := make(chan error, 1)
-	go func() { serverErrors <- service.Run(serverCtx) }()
+	httpAddr, _, quicAddr = startRelay(t, serverCtx, service, serverErrors)
 	waitForHealth(t, httpAddr)
 
 	target := targetURL(t, "http://127.0.0.1:3001")
@@ -486,8 +489,8 @@ func TestHeartbeatTimeoutDisconnectsClient(t *testing.T) {
 }
 
 func TestManagedTokenConnectsAndRevocationDisconnects(t *testing.T) {
-	httpAddr := freeTCPAddr(t)
-	quicAddr := freeUDPAddr(t)
+	httpAddr := loopback
+	quicAddr := loopback
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	service, err := server.New(server.Config{
 		HTTPAddr:   httpAddr,
@@ -509,7 +512,7 @@ func TestManagedTokenConnectsAndRevocationDisconnects(t *testing.T) {
 	serverCtx, stopServer := context.WithCancel(context.Background())
 	defer stopServer()
 	serverErrors := make(chan error, 1)
-	go func() { serverErrors <- service.Run(serverCtx) }()
+	httpAddr, _, quicAddr = startRelay(t, serverCtx, service, serverErrors)
 	waitForHealth(t, httpAddr)
 
 	clientCtx, stopClient := context.WithCancel(context.Background())
@@ -581,7 +584,7 @@ func TestRandomTunnelNamesExpireOnDisconnect(t *testing.T) {
 	t.Parallel()
 	const token = "temporary-tunnel-client"
 	const otherToken = "other-tunnel-client"
-	httpAddr, quicAddr := freeTCPAddr(t), freeUDPAddr(t)
+	httpAddr, quicAddr := loopback, loopback
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	service, err := server.New(server.Config{
 		HTTPAddr: httpAddr, QUICAddr: quicAddr, BaseDomain: "tunnl.test",
@@ -593,7 +596,7 @@ func TestRandomTunnelNamesExpireOnDisconnect(t *testing.T) {
 	defer service.Close()
 	serverCtx, stopServer := context.WithCancel(context.Background())
 	serverDone := make(chan error, 1)
-	go func() { serverDone <- service.Run(serverCtx) }()
+	httpAddr, _, quicAddr = startRelay(t, serverCtx, service, serverDone)
 	defer func() {
 		stopServer()
 		if err := <-serverDone; err != nil {
@@ -787,26 +790,23 @@ func assertOffline(t *testing.T, address, domain string) {
 	t.Fatalf("%s still responds as an active tunnel", domain)
 }
 
-func freeTCPAddr(t testing.TB) string {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	listener.Close()
-	return address
-}
+const loopback = "127.0.0.1:0"
 
-func freeUDPAddr(t testing.TB) string {
+// Let the relay bind ephemeral ports directly. Closing a probe listener
+// before startup allows another service to reuse its port.
+func startRelay(t testing.TB, ctx context.Context, relay *server.Server, done chan error) (httpAddr, httpsAddr, quicAddr string) {
 	t.Helper()
-	listener, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	started := make(chan server.Addresses, 1)
+	go func() { done <- relay.RunWithListeners(ctx, func(a server.Addresses) { started <- a }) }()
+	select {
+	case a := <-started:
+		return a.HTTP, a.HTTPS, a.QUIC
+	case err := <-done:
+		t.Fatalf("relay startup failed: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out binding relay sockets")
 	}
-	address := listener.LocalAddr().String()
-	listener.Close()
-	return address
+	return "", "", ""
 }
 
 func waitForHealth(t testing.TB, address string) {

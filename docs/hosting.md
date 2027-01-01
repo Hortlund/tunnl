@@ -110,3 +110,9 @@ Disconnect a tunnel before releasing its name. If you release and reclaim a name
 - Confirm HTTP, uploads, webhooks and WebSocket previews through the production network. Load test with representative traffic. Monitor bandwidth, disk usage and certificate expiry.
 - Establish abuse reporting, support, retention and account deletion procedures. Use a dedicated tunnel domain.
 - Rehearse [backup and recovery](production.md) on an isolated volume. Protect snapshots and reconcile revoked credentials before restoring ingress. Keep a pre-upgrade snapshot for rollback.
+
+## First share
+
+The signed-in checklist uses the account's credentials, active tunnels and first successful response from a client that reports origin status. A usable device token also satisfies the credential step. Generate a token, run the displayed `tunnl setup` command with a client supporting the wizard and choose to share. Return to the portal and check progress. Open the public URL and load a working page. A completed 2xx or 3xx origin response or a successful WebSocket upgrade marks the checklist complete. Failed origin connections, visitor denials and relay errors do not. Use **Refresh** to update the view.
+
+The completion marker stores a flag and timestamp, without the visitor address, URL or request body. It survives disconnects and is removed when the account is deleted. The checklist collapses on completion. You can expand it again to set up a new machine.

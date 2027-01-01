@@ -55,3 +55,11 @@ func (s *Store) RecentRecords(ctx context.Context, name string) ([]AccountRecord
 	}
 	return records, rows.Err()
 }
+
+// MarkShared preserves the first successful share across sessions and relays
+// using this database. Never store the URL, visitor or request details.
+func (s *Store) MarkShared(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO account_records(account,name,value,updated)
+ VALUES(?,'first_share','yes',?) ON CONFLICT(account,name) DO NOTHING`, id, time.Now().Unix())
+	return err
+}

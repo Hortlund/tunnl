@@ -89,11 +89,10 @@ func checkWebSocketForwarding(t *testing.T, transport string) {
 	defer target.Close()
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	httpAddr, quicAddr := freeTCPAddr(t), freeUDPAddr(t)
-	relay, httpsAddr := quicAddr, ""
+	httpAddr, quicAddr := loopback, loopback
+	httpsAddr := ""
 	if transport == "tcp" {
-		httpsAddr = freeTCPAddr(t)
-		relay = httpsAddr
+		httpsAddr = loopback
 	}
 	service, err := server.New(server.Config{HTTPSAddr: httpsAddr,
 		HTTPAddr: httpAddr, QUICAddr: quicAddr, BaseDomain: "tunnl.test", Logger: logger,
@@ -105,7 +104,11 @@ func checkWebSocketForwarding(t *testing.T, transport string) {
 	defer service.Close()
 	ctx, stop := context.WithCancel(t.Context())
 	serverDone := make(chan error, 1)
-	go func() { serverDone <- service.Run(ctx) }()
+	httpAddr, httpsAddr, quicAddr = startRelay(t, ctx, service, serverDone)
+	relay := quicAddr
+	if transport == "tcp" {
+		relay = httpsAddr
+	}
 	defer func() {
 		stop()
 		if err := <-serverDone; err != nil {

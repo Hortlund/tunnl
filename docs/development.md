@@ -76,3 +76,11 @@ The architecture records describe the design decisions behind the relay. [Protoc
 ## Searchable documentation
 
 Run `make docs` with Python 3 and venv support. Open `dist/docs/index.html` directly or serve the output from a static web server. The site uses local assets, a client-side search index and no analytics. Press `/` to focus search. Pages come from the project Markdown files. The CI documentation artifact contains the tested site. Run `node site/test.cjs` after building with Playwright available on NODE_PATH and TUNNL_SMOKE_CHROMIUM pointing to Chrome.
+
+### Publish the guides
+
+The [documentation workflow](../.github/workflows/docs.yml) is manual. Set the repository's Pages source to GitHub Actions and restrict the `github-pages` environment to `main` before using it. See [GitHub's Pages workflow guide](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages). Run **Publish documentation** on the reviewed main commit. The job builds the same static files as `make docs`, tests search and navigation in Chromium and uploads only `dist/docs`. Check the published URL and mobile navigation after a deployment. Ordinary CI builds a downloadable copy without publishing.
+
+### Exercise first share in Chromium
+
+With Playwright installed in a separate directory, set `NODE_PATH` to its node_modules directory and `TUNNL_SMOKE_CHROMIUM` to the Chrome executable. Run `TUNNL_PORTAL_BROWSER=1 go test -count=1 -run '^TestPortalBrowser$' ./internal/server`. The browser uses disposable HTTPS accounts on loopback. The account lifecycle integration test also checks progress with a real tunnel and a simulated identity provider.

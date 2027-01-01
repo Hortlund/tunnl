@@ -17,6 +17,24 @@ On Windows, extract the client ZIP into a directory on your PATH. With a release
 
 For a release without saved settings, download the client for your platform and set `TUNNL_TOKEN` in your shell. Pass your relay address each time you connect, as in `tunnl --server relay.example.com:443 --port 3001`. [GitHub Releases](https://github.com/Hortlund/tunnl/releases)
 
+## Guided setup
+
+First confirm `tunnl --help` lists `setup`. On v0.1.0, unknown commands can start a saved tunnel. [Replace the older client](releases.md#upgrading-from-v010) before trying new commands.
+
+Start a local HTTP app, then run the following command with your relay address.
+
+```bash
+tunnl setup --server relay.example.com:443
+```
+
+With no saved settings or environment token, running `tunnl` alone in an interactive terminal opens the same wizard. Use `--port 5173` or `--domain preview` to skip those questions. Enter the port your app listens on and leave the name blank for a temporary URL. A named tunnel may reserve the name on the first successful connection.
+
+Paste the client token from your account or relay operator at the hidden prompt. You can keep a saved token only for the same relay. Confirm the settings to save them in your user configuration. The wizard runs `tunnl doctor` without sending the token or claiming a name. If a check fails, the settings remain saved. [Troubleshoot the connection](troubleshooting.md) and run `tunnl doctor` again.
+
+**Sharing requires a second confirmation.** Press Enter to leave the app offline, or type `y` to start the tunnel. Anyone with the URL can reach an unprotected tunnel. Open the printed HTTPS URL to verify it and press Ctrl+C in the terminal to stop sharing.
+
+Guided setup saves a local HTTP port on 127.0.0.1. To preserve a custom target URL, edit your settings with `tunnl configure` instead. For scripts, pipe a token on standard input to `tunnl configure --server relay.example.com:443 --port 5173 --token-stdin`. Neither `tunnl http` nor the other tunnel commands start the wizard.
+
 ## Update the CLI
 
 **Check `tunnl --version` first.** On v0.1.0, running `tunnl update` can start your saved tunnel because that version ignores unknown commands. [Reinstall once](releases.md#upgrading-from-v010) to keep your settings.

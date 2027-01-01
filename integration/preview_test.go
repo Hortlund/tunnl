@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"context"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,15 +21,15 @@ func TestVitePreview(t *testing.T) {
 		t.Skip("see docs/performance.md for browser dependencies")
 	}
 	f := newRelayFixture(t, server.PortalConfig{})
-	origin := freeTCPAddr(t)
-	f.origin = "http://" + origin
-	initial := f.connect(t, "quic", loadToken, false)
-	defer initial.cancel()
-
 	ctx, cancel := context.WithTimeout(t.Context(), 75*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "node", "../scripts/preview_smoke.cjs", t.TempDir(), origin, f.cfg.HTTPSAddr, f.cfg.TLSCert)
+	cmd := exec.CommandContext(ctx, "node", "../scripts/preview_smoke.cjs", t.TempDir(), f.cfg.HTTPSAddr, f.cfg.TLSCert)
 	cmd.Stderr = os.Stderr
+	ready, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ready.Close()
 	progress, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -43,6 +45,19 @@ func TestVitePreview(t *testing.T) {
 	}()
 	var fallback *tunnelRun
 	lines := bufio.NewScanner(progress)
+	if !lines.Scan() {
+		t.Fatal("Vite failed to start")
+	}
+	addr, err := netip.ParseAddrPort(strings.TrimPrefix(lines.Text(), "listening "))
+	if err != nil || !addr.Addr().IsLoopback() || addr.Port() == 0 {
+		t.Fatal("expected a loopback Vite address")
+	}
+	f.origin = "http://" + addr.String()
+	initial := f.connect(t, "quic", loadToken, false)
+	defer initial.cancel()
+	if _, err := ready.Write([]byte("ready\n")); err != nil {
+		t.Fatal(err)
+	}
 	for lines.Scan() {
 		t.Log(lines.Text())
 		if lines.Text() != "switch transport" || fallback != nil {

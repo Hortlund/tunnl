@@ -508,6 +508,7 @@ type accountDomain struct {
 
 // AccountPage is the data available to the portal and optional plan templates.
 type AccountPage struct {
+	Steps                                    firstSteps
 	Service                                  store.ServiceSettings
 	Aliases                                  bool
 	Stats                                    accountStats
@@ -588,6 +589,13 @@ func (p *portal) render(w http.ResponseWriter, r *http.Request, data AccountPage
 				continue
 			}
 			data.Domains[i].Requests, _ = p.s.Requests(r.Context(), d.Name, v.connectedAt)
+		}
+		if data.Active {
+			data.Steps, err = p.firstSteps(r.Context(), data)
+			if err != nil {
+				http.Error(w, "Setup progress unavailable", 503)
+				return
+			}
 		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

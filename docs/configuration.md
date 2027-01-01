@@ -31,6 +31,10 @@ The table covers environment variables for the client and relay. For the setting
 | `TUNNL_ADMIN_TOKEN` | required with admin | Admin UI/API authentication token of at least 32 characters |
 | `TUNNL_ADMIN_USERS` | empty | Additional [operator roles](management.md#operator-roles-and-offboarding) and credentials |
 | `TUNNL_AUDIT_DAYS` | 90 | Audit event retention in days, 1–3650, capped at 10,000 events |
+| `TUNNL_ABUSE_MODE` | `observe` | [Visitor protection](management.md#automatic-visitor-protection) mode, one of off, observe or block |
+| `TUNNL_ABUSE_FAILURES` | 20 | Access and rate denials per minute per visitor and connection, 1–1000000 |
+| `TUNNL_ABUSE_REQUESTS` | 0 | All requests per minute per visitor and connection, 0 disables the volume threshold, maximum 1000000 |
+| `TUNNL_ABUSE_COOLDOWN` | `5m` | Temporary visitor block duration, 1s–1h |
 | `TUNNL_CHECK_UPDATES` | `false` | Check GitHub for a newer relay release at startup and hourly on versioned builds. Updates remain manual. |
 | `TUNNL_TRANSPORT` | `auto` | Client transport, one of auto, quic or tcp |
 | `TUNNL_ADMIN_ALLOW_REMOTE` | `false` | Permit an explicitly protected non-loopback admin bind |

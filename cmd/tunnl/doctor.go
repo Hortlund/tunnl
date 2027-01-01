@@ -261,7 +261,7 @@ func (o doctorOptions) check(ctx context.Context, explicit map[string]bool) []do
 	relay := o.relay.effective(saved, explicit)
 	token := passed("token_present", "Client token configured. Authentication is not tested.")
 	if strings.TrimSpace(relay.token) == "" {
-		token = failed("token_missing", "No client token for this relay.", "Create a client token in Admin → Access and run tunnl configure --server HOST:PORT.")
+		token = failed("token_missing", "No client token for this relay.", "Create a client token in your account or Admin → Access, then run tunnl setup --server HOST:PORT.")
 	}
 	targets, config := o.targets(saved, explicit)
 	ctx, cancel := context.WithTimeout(ctx, o.timeout)

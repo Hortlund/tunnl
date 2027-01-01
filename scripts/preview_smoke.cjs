@@ -8,7 +8,7 @@ const { setTimeout: delay } = require('node:timers/promises')
 
 async function main() {
   const { createServer } = await import(pathToFileURL(require.resolve('vite')))
-  const [root, origin, relay, cert] = process.argv.slice(2)
+  const [root, relay, cert] = process.argv.slice(2)
   const host = 'preview.tunnl.test'
   const port = Number(relay.split(':')[1])
   const publicURL = `https://${host}:${port}/`
@@ -26,13 +26,16 @@ async function main() {
   const vite = await createServer({
     root, configFile: false, envFile: false, logLevel: 'error',
     server: {
-      host: '127.0.0.1', port: Number(origin.split(':')[1]), strictPort: true,
+      host: '127.0.0.1', port: 0,
       allowedHosts: [host], hmr: { protocol: 'wss', host, clientPort: port },
     },
   })
   let browser
   try {
     await vite.listen()
+    console.log(`listening 127.0.0.1:${vite.httpServer.address().port}`)
+    await new Promise(resolve => process.stdin.once('data', resolve))
+    process.stdin.pause()
     browser = await chromium.launch({
       executablePath: process.env.TUNNL_SMOKE_CHROMIUM || undefined,
       args: [`--host-resolver-rules=MAP ${host} 127.0.0.1`, '--no-proxy-server', `--ignore-certificate-errors-spki-list=${pin}`],

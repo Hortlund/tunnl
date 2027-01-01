@@ -38,7 +38,7 @@ func checkVisitorAccess(t *testing.T, mode string) {
 	defer cancel()
 	cert, key := accountCertificate(t, "tunnl.test")
 	cfg := server.Config{BaseDomain: "tunnl.test", Database: filepath.Join(t.TempDir(), "relay.db"),
-		HTTPAddr: freeTCPAddr(t), HTTPSAddr: freeTCPAddr(t), QUICAddr: freeUDPAddr(t), TLSCert: cert, TLSKey: key,
+		HTTPAddr: loopback, HTTPSAddr: loopback, QUICAddr: loopback, TLSCert: cert, TLSKey: key,
 		AdminAddr: "127.0.0.1:0", AdminToken: strings.Repeat("x", 32), Logger: slog.New(slog.DiscardHandler),
 		Portal: server.PortalConfig{Mode: "open", Issuer: "https://identity.test", ClientID: "app", Secret: "secret", Limit: 3, RPS: 20}}
 	db, err := store.Open(cfg.Database)
@@ -116,7 +116,7 @@ func checkVisitorAccess(t *testing.T, mode string) {
 	}
 	defer relay.Close()
 	done := make(chan error, 1)
-	go func() { done <- relay.Run(ctx) }()
+	cfg.HTTPAddr, cfg.HTTPSAddr, cfg.QUICAddr = startRelay(t, ctx, relay, done)
 	defer func() {
 		cancel()
 		if err := <-done; err != nil {

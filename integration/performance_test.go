@@ -3,6 +3,10 @@ package integration_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -101,6 +105,42 @@ func sample(t *testing.T, db string) usageSample {
 	return u
 }
 
+func soakCertificate(t *testing.T, duration time.Duration) (string, string) {
+	t.Helper()
+	// The development certificate expires in 24h. Reissue only the disposable
+	// fixture to cover setup, the whole test and the final reconnect.
+	cert, key := accountCertificate(t, "tunnl.test")
+	pair, err := tls.LoadX509KeyPair(cert, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf.NotAfter = time.Now().Add(duration + time.Hour)
+	der, err := x509.CreateCertificate(rand.Reader, leaf, leaf, leaf.PublicKey, pair.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return cert, key
+}
+
+func TestSoakCertificateCoversFullDay(t *testing.T) {
+	cert, key := soakCertificate(t, 24*time.Hour)
+	pair, err := tls.LoadX509KeyPair(cert, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil || time.Until(leaf.NotAfter) < 24*time.Hour {
+		t.Fatal("soak certificate expires too early", err)
+	}
+}
+
 func TestRelaySoak(t *testing.T) {
 	s := os.Getenv("TUNNL_SOAK")
 	if s == "" {
@@ -110,7 +150,8 @@ func TestRelaySoak(t *testing.T) {
 	if err != nil || duration < 20*time.Second {
 		t.Fatal("invalid duration, need TUNNL_SOAK >= 20s")
 	}
-	f := newRelayFixture(t, server.PortalConfig{})
+	cert, key := soakCertificate(t, duration)
+	f := relayWithCertificate(t, server.PortalConfig{}, cert, key)
 	started := time.Now()
 	var baseline usageSample
 	var total int
@@ -133,7 +174,7 @@ func TestRelaySoak(t *testing.T) {
 			t.Fatalf("resource growth after warmup: heap=%d bytes goroutines=%d", u.heap-baseline.heap, u.goroutines-baseline.goroutines)
 		}
 	}
-	t.Logf("requests=%d errors=0 elapsed=%v", total, time.Since(started))
+	t.Logf("requests=%d errors=0 elapsed_ms=%d", total, time.Since(started).Milliseconds())
 }
 
 // Keep a WebSocket active across HTTP/2 bursts. Drain before disconnecting so

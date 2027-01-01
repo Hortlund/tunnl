@@ -24,3 +24,19 @@ tests:
       - eval_time: 150s
         alertname: TunnlUnavailable
         exp_alerts: []
+  - interval: 30s
+    input_series:
+      - series: 'tunnl_abuse_signals_total{instance="a"}'
+        values: '0 1 4 8 10'
+      - series: 'tunnl_abuse_overflow_total{instance="b"}'
+        values: '0 0 0 0 1'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: TunnlVisitorPressure
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: a}
+            exp_annotations:
+              summary: "Review visitor protection thresholds and capacity on a"
+          - exp_labels: {severity: warning, instance: b}
+            exp_annotations:
+              summary: "Review visitor protection thresholds and capacity on b"

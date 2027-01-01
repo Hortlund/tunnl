@@ -1,0 +1,46 @@
+name: Extended relay stability
+on:
+  workflow_dispatch:
+    inputs:
+      workload:
+        description: A full run uses six sequential four-hour hosted jobs
+        required: true
+        default: smoke
+        type: choice
+        options: [smoke, 24h]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stability-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  window:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 275
+    strategy:
+      max-parallel: 1
+      matrix:
+        number: ${{ fromJSON(inputs.workload == '24h' && '[1,2,3,4,5,6]' || '[1]') }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Exercise QUIC, TCP, HTTP and WebSocket reconnects
+        env:
+          SOAK_SECONDS: ${{ inputs.workload == '24h' && '14400' || '120' }}
+          GOMAXPROCS: '2'
+        run: python3 scripts/stability.py --seconds "$SOAK_SECONDS" --output results
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: stability-${{ inputs.workload }}-window-${{ matrix.number }}
+          path: results/
+          retention-days: 30
+          if-no-files-found: warn
+          overwrite: true

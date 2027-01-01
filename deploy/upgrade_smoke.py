@@ -18,8 +18,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 DEPLOY = Path(__file__).resolve().parent
 INSTALLER = DEPLOY.parent / "scripts/install.sh"
-# Multi-arch digest from the published v0.1.0 release.json.
-PREVIOUS = "ghcr.io/hortlund/tunnl-server@sha256:5ab6a646cd659a1aebebbd7e576e0d25c0c5e1f31abc3bc07089cfcefe366a20"
+FIXTURES = json.loads((DEPLOY / "upgrade_fixtures.json").read_text())
+PAYLOAD = bytes(range(256)) * 1024
 ENV = {k: v for k, v in os.environ.items() if not k.startswith(("TUNNL_", "COMPOSE_"))}
 
 
@@ -28,6 +28,18 @@ class Origin(BaseHTTPRequestHandler):
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"upgrade OK")
+
+    def do_POST(self):
+        self.connection.settimeout(8)
+        if int(self.headers.get("Content-Length", "0")) != len(PAYLOAD):
+            self.send_error(400)
+            return
+        body = self.rfile.read(len(PAYLOAD))
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        for start in range(0, len(body), 8192):
+            self.wfile.write(body[start:start + 8192])
 
     def log_message(self, *args):
         pass
@@ -59,10 +71,10 @@ def upgrade_client(home, old, new):
     saved = {path: path.read_bytes() for path in home.rglob("*.json")}
     assert len(saved) >= 2
 
-    assets = home / "releases/download/v0.2.0-rc.1"
+    assets = home / "releases/download/v1.0.0-rc.1"
     assets.mkdir(parents=True)
     arch = {"x86_64": "amd64", "arm64": "arm64", "aarch64": "arm64"}[platform.machine()]
-    archive = assets / f"tunnl_0.2.0-rc.1_{sys.platform}_{arch}.tar.gz"
+    archive = assets / f"tunnl_1.0.0-rc.1_{sys.platform}_{arch}.tar.gz"
     with tarfile.open(archive, "w:gz") as tar:
         tar.add(new, arcname="tunnl")
     checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -70,7 +82,7 @@ def upgrade_client(home, old, new):
     repo = "repo=https://github.com/Hortlund/tunnl"
     script = INSTALLER.read_text()
     assert script.count(repo) == 1
-    subprocess.run(["sh", "-s", "--", "client", "--version", "v0.2.0-rc.1", "--bin-dir", home],
+    subprocess.run(["sh", "-s", "--", "client", "--version", "v1.0.0-rc.1", "--bin-dir", home],
                    env=env, cwd=home, input=script.replace(repo, "repo=" + home.as_uri()), text=True, check=True)
     assert client.read_bytes() == new.read_bytes()
     assert all(path.read_bytes() == contents for path, contents in saved.items())
@@ -101,6 +113,16 @@ def forward(root, client, token, port, admin_token=None):
                 time.sleep(0.25)
             else:
                 raise RuntimeError(f"failed to forward a request using {client}")
+            # Stream a request larger than the forwarding buffer in both directions.
+            conn = http.client.HTTPConnection("127.0.0.1", http_port, timeout=10)
+            try:
+                chunks = (PAYLOAD[i:i + 8192] for i in range(0, len(PAYLOAD), 8192))
+                conn.request("POST", "/echo", body=chunks,
+                             headers={"Host": "upgrade.tunnl.test", "Content-Length": str(len(PAYLOAD))})
+                response = conn.getresponse()
+                assert response.status == 200 and response.read() == PAYLOAD, "streaming echo failed"
+            finally:
+                conn.close()
             if admin_token:
                 addr = compose(root, "port", "tunnld", "9090")
                 print("Checking admin and revoking the connected client's token. Expect a rejected reconnect.")
@@ -132,7 +154,7 @@ def update(root):
             raise RuntimeError(f"installer fixture needs updating for {before}")
         script = script.replace(before, after)
     subprocess.run(["sh", "-s", "--", "server", "--update", "--install-dir", str(root),
-                    "--version", "v0.2.0-rc.1"], input=script, text=True, cwd=root, env=ENV, check=True)
+                    "--version", "v1.0.0-rc.1"], input=script, text=True, cwd=root, env=ENV, check=True)
 
 
 def verify_state(root, dns):
@@ -190,7 +212,7 @@ TUNNL_ADMIN_PUBLIC=true
 TUNNL_ADMIN_TOKEN={admin_token}
 """
     (root / ".env").write_text(settings)
-    candidate = root.name + ":0.2.0-rc.1"
+    candidate = root.name + ":1.0.0-rc.1"
     docker("image", "tag", image, candidate)
     try:
         compose(root, "up", "-d", "--wait", "--wait-timeout", "60")
@@ -222,7 +244,8 @@ TUNNL_ADMIN_TOKEN={admin_token}
 if __name__ == "__main__":
     if not __debug__:
         sys.exit("Run the rehearsal with Python assertions enabled")
-    image, old, new = sys.argv[1:]
+    image, old, new, *versions = sys.argv[1:]
+    PREVIOUS = FIXTURES[versions[0] if versions else "0.1.0"]["image"]
     with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Origin) as origin:
         base = Path(tmp).resolve()
         upgraded = upgrade_client(base / "client", Path(old).resolve(), Path(new).resolve())

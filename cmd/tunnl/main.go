@@ -38,6 +38,8 @@ func run() error {
 		switch args[0] {
 		case "http":
 			args = args[1:]
+		case "setup":
+			return setup(args[1:])
 		case "configure":
 			return configure(args[1:])
 		case "doctor":
@@ -61,7 +63,7 @@ func run() error {
 	flags := flag.NewFlagSet("tunnl", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "Usage: tunnl [http] [flags] | tunnl configure [flags] | tunnl doctor [flags] | tunnl names [--count N] | tunnl profile <command> | tunnl project <check|run> FILE | tunnl service render PROFILE | tunnl update [--version TAG]")
+		fmt.Fprintln(flags.Output(), "Usage: tunnl [http] [flags] | tunnl setup [flags] | tunnl configure [flags] | tunnl doctor [flags] | tunnl names [--count N] | tunnl profile <command> | tunnl project <check|run> FILE | tunnl service render PROFILE | tunnl update [--version TAG]")
 		flags.PrintDefaults()
 	}
 	port := flags.Int("port", 0, "local HTTP port to expose")
@@ -81,23 +83,26 @@ func run() error {
 		fmt.Printf("tunnl %s (%s, %s)\n", version.Version, version.Commit, version.Date)
 		return nil
 	}
-	settings, err := loadSettings()
+	saved, err := loadSettings()
 	if err != nil {
 		return err
+	}
+	if len(os.Args) == 1 && saved == (settings{}) && os.Getenv("TUNNL_TOKEN") == "" && setupTerminal() {
+		return setup(nil)
 	}
 	explicit := explicitFlags(flags)
 	if explicit["port"] && explicit["to"] {
 		return errors.New("--port and --to cannot be used together")
 	}
-	config, stopLogging, err := relay.config(settings, explicit, 1)
+	config, stopLogging, err := relay.config(saved, explicit, 1)
 	if err != nil {
 		return err
 	}
 	defer stopLogging()
 	if !explicit["domain"] {
-		*domain = settings.Domain
+		*domain = saved.Domain
 	}
-	config.Target, err = effectiveTarget(settings, explicit, *port, *targetValue)
+	config.Target, err = effectiveTarget(saved, explicit, *port, *targetValue)
 	if err != nil {
 		return err
 	}

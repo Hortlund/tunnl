@@ -572,5 +572,11 @@ tunnl_limited_requests_total %d
 tunnl_response_bytes_total %d
 # TYPE tunnl_billing_refresh_failures_total counter
 tunnl_billing_refresh_failures_total %d
-`, status.ActiveTunnels, status.TotalConnections, status.TotalRequests, status.FailedRequests, status.LimitedRequests, status.ResponseBytes, status.BillingFailures)
+# TYPE tunnl_abuse_signals_total counter
+tunnl_abuse_signals_total %d
+# TYPE tunnl_abuse_blocked_total counter
+tunnl_abuse_blocked_total %d
+# TYPE tunnl_abuse_overflow_total counter
+tunnl_abuse_overflow_total %d
+`, status.ActiveTunnels, status.TotalConnections, status.TotalRequests, status.FailedRequests, status.LimitedRequests, status.ResponseBytes, status.BillingFailures, status.AbuseSignals, status.AbuseBlocked, status.AbuseOverflow)
 }

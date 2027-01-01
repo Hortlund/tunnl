@@ -46,7 +46,7 @@ func accountCertificate(t testing.TB, domain string) (string, string) {
 func TestAccountSuspensionClosesLiveTunnel(t *testing.T) {
 	cert, key := accountCertificate(t, "tunnl.test")
 	cfg := server.Config{BaseDomain: "tunnl.test", Database: filepath.Join(t.TempDir(), "relay.db"),
-		HTTPAddr: freeTCPAddr(t), HTTPSAddr: freeTCPAddr(t), QUICAddr: freeUDPAddr(t),
+		HTTPAddr: loopback, HTTPSAddr: loopback, QUICAddr: loopback,
 		TLSCert: cert, TLSKey: key,
 		AdminAddr: "127.0.0.1:0", AdminToken: strings.Repeat("x", 32), Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Portal: server.PortalConfig{Mode: "private", Issuer: "https://identity.test", ClientID: "app", Secret: "secret", Emails: []string{"team@example.com"}, Limit: 1, RPS: 5}}
@@ -85,7 +85,7 @@ func TestAccountSuspensionClosesLiveTunnel(t *testing.T) {
 	}
 	defer relay.Close()
 	done := make(chan error, 1)
-	go func() { done <- relay.Run(ctx) }()
+	cfg.HTTPAddr, cfg.HTTPSAddr, cfg.QUICAddr = startRelay(t, ctx, relay, done)
 	defer func() {
 		cancel()
 		if err := <-done; err != nil {
