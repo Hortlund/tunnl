@@ -1,0 +1,31 @@
+# Docker journald driver with tag=tunnl. Run Vector as a host service.
+[secret.vault]
+type = "directory"
+path = "/etc/vector/secrets"
+remove_trailing_whitespace = true
+
+[sources.relay]
+type = "journald"
+include_matches = { SYSLOG_IDENTIFIER = ["tunnl"] }
+
+[transforms.summary]
+type = "remap"
+inputs = ["relay"]
+source = '''
+record = parse_json(.message) ?? {}
+. = {"timestamp": .timestamp, "service": "tunnl", "host": .host, "level": record.level, "message": record.msg}
+'''
+
+[sinks.central]
+type = "http"
+inputs = ["summary"]
+uri = "https://logs.example.org/collect"
+method = "post"
+encoding.codec = "json"
+framing.method = "newline_delimited"
+auth.strategy = "bearer"
+auth.token = "SECRET[vault.tunnl-token]"
+tls.verify_certificate = true
+tls.verify_hostname = true
+buffer.type = "disk"
+buffer.max_size = 536870912

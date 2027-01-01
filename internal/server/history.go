@@ -2,11 +2,13 @@ package server
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Hortlund/tunnl/internal/admin"
+	"github.com/Hortlund/tunnl/internal/protocol"
 )
 
 // Store only fixed-size summaries. A single ring bounds churn across every
@@ -58,4 +60,37 @@ func (s *Server) Requests(_ context.Context, domain string, connected time.Time)
 		}
 	}
 	return rows, nil
+}
+
+// Retain route shape and a fixed media category, never user-supplied values.
+// Paths may themselves be bearer credentials (e.g. webhook URLs).
+func inspectRequest(r *http.Request) admin.Request {
+	shape := "/"
+	depth := 0
+	for part := range strings.SplitSeq(r.URL.Path, "/") {
+		if part == "" {
+			continue
+		}
+		if depth == 6 {
+			shape += "…"
+			break
+		}
+		shape += "*/"
+		depth++
+	}
+	media, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+	switch strings.ToLower(strings.TrimSpace(media)) {
+	case "application/json":
+		media = "JSON"
+	case "multipart/form-data", "application/x-www-form-urlencoded":
+		media = "Form"
+	case "text/plain":
+		media = "Text"
+	default:
+		media = ""
+	}
+	if protocol.IsWebSocketRequest(r) {
+		media = "WebSocket"
+	}
+	return admin.Request{Route: shape, Media: media, Outcome: "relay"}
 }

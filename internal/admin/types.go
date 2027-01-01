@@ -23,6 +23,7 @@ type Counters struct {
 }
 
 type Status struct {
+	Latest string `json:"latest,omitempty"`
 	Counters
 	Version         string            `json:"version"`
 	StartedAt       time.Time         `json:"started_at"`
@@ -155,6 +156,8 @@ type OperationResult struct {
 }
 
 type Request struct {
+	Route      string    `json:"route,omitempty"`
+	Media      string    `json:"media,omitempty"`
 	At         time.Time `json:"at"`
 	Method     string    `json:"method"`
 	Status     int       `json:"status,omitempty"`

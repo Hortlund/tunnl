@@ -46,6 +46,12 @@ func run() error {
 			return runDoctor(ctx, args[1:], os.Stdout)
 		case "names":
 			return suggestNames(args[1:])
+		case "service":
+			return serviceCommand(args[1:])
+		case "project":
+			ctx, stop := contextForTunnel()
+			defer stop()
+			return projectCommand(ctx, args[1:])
 		case "profile":
 			return profileCommand(args[1:])
 		case "update":
@@ -55,7 +61,7 @@ func run() error {
 	flags := flag.NewFlagSet("tunnl", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "Usage: tunnl [http] [flags] | tunnl configure [flags] | tunnl doctor [flags] | tunnl names [--count N] | tunnl profile <command> | tunnl update [--version TAG]")
+		fmt.Fprintln(flags.Output(), "Usage: tunnl [http] [flags] | tunnl configure [flags] | tunnl doctor [flags] | tunnl names [--count N] | tunnl profile <command> | tunnl project <check|run> FILE | tunnl service render PROFILE | tunnl update [--version TAG]")
 		flags.PrintDefaults()
 	}
 	port := flags.Int("port", 0, "local HTTP port to expose")

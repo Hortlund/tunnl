@@ -1,0 +1,17 @@
+name: Image scan
+on:
+  schedule:
+    - cron: '29 6 * * 2'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: docker build -t tunnl:scan .
+      - run: sh scripts/scan.sh tunnl:scan

@@ -3,6 +3,7 @@ import { chartSeries, createFlowPlayback, formatBytes, formatCount, formatDurati
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const text = (id, value) => { document.getElementById(id).textContent = value; };
+const role = document.body.dataset.role;
 const csrf = $('meta[name="csrf-token"]').content;
 const relayFlow = $('#relay-flow');
 const flowPlayback = createFlowPlayback(relayFlow);
@@ -287,6 +288,8 @@ function renderStatus(data) {
   text('sidebar-domain', domain);
   text('relay-version', data.version ? `Relay ${data.version}` : '');
   $('#relay-version').hidden = !data.version;
+  $('#update-link').hidden = !data.latest;
+  if (data.latest) text('update-link', 'Update ' + data.latest);
   text('dns-wildcard-name', domain);
   text('dns-relay-name', data.dns_only_hosts.join(', '));
   text('metric-active', formatNumber(data.active_tunnels));
@@ -460,7 +463,8 @@ async function loadTokens() {
     cell(row, formatTime(token.created_at));
     cell(row, formatTime(token.last_used_at, 'Never'));
     const actions = document.createElement('div');
-    for (const verb of ['Rotate', 'Revoke']) {
+    if (role === 'admin') actions.append(actionButton('Limits', () => editPolicy('token', token).catch(error => showToast(error.message))));
+    if (role === 'admin') for (const verb of ['Rotate', 'Revoke']) {
       const button = actionButton(verb, () => changeToken(token, verb).catch(error => showToast(error.message)));
       button.setAttribute('aria-label', verb + ' ' + token.label);
       actions.append(button);
@@ -527,7 +531,9 @@ async function loadReservations(prefix = reservationPrefix) {
     }, reservation.connected || pendingReleases.has(reservation.domain));
     release.setAttribute('aria-label', `Release ${reservation.domain}`);
     if (!reservation.connected) offlineReleaseButtons.set(reservation.domain, release);
-    cell(row, release);
+    const actions = document.createElement('div');
+    if (role !== 'viewer') actions.append(actionButton('Access', () => editPolicy('name', reservation).catch(error => showToast(error.message))), release);
+    cell(row, actions);
     rows.append(row);
   }
   setTableRows(tableBody, rows);
@@ -872,7 +878,7 @@ async function showRequests(tunnel) {
   list.replaceChildren();
   for (const value of values) {
     const line = document.createElement('p');
-    line.textContent = [formatTime(value.at), value.method, value.status ?? '—', value.outcome,
+    line.textContent = [formatTime(value.at), value.method, value.status ?? '—', value.outcome, value.route || '/', value.media || '—',
       value.duration_ms + ' ms', formatBytes(value.response_bytes)].join(' · ');
     list.append(line);
   }
@@ -895,7 +901,16 @@ async function loadAccounts(after = '') {
     cell(row, account.id, 'mono');
     cell(row, account.suspended ? (account.customer ? 'Suspended · ' + account.status : 'Suspended') : account.status);
     const verb = account.suspended ? 'Resume' : 'Suspend';
-    cell(row, actionButton(verb, async () => {
+    const controls = document.createElement('div');
+    if (role === 'admin') controls.append(actionButton('Limits', () => editPolicy('account', account).catch(error => showToast(error.message))));
+    if (role === 'admin' && account.suspended) controls.append(actionButton('Delete', async () => {
+      if (!await confirmAction('Delete ' + (account.email || account.id) + '?', 'This retires all names for seven days and permanently deletes credentials, devices and usage.', 'Delete account')) return;
+      try {
+        await api('/api/v1/accounts/' + account.id + '?confirm=' + account.id, {method: 'DELETE'});
+        await Promise.all([loadAccounts(accountAfter), loadAudit()]);
+      } catch (error) { showToast(error.message); }
+    }));
+    if (role !== 'viewer') controls.append(actionButton(verb, async () => {
       if (!await confirmAction(verb + ' ' + (account.email || account.id) + '?', 'Billing remains unchanged. Suspension closes active tunnels.', verb)) return;
       try {
         await api('/api/v1/accounts/' + account.id + '/' + verb.toLowerCase(), { method: 'POST' });
@@ -904,6 +919,7 @@ async function loadAccounts(after = '') {
         showToast(error.message);
       }
     }));
+    cell(row, controls);
     rows.append(row);
   }
   const next = $('#more-accounts');
@@ -934,3 +950,96 @@ async function loadAudit() {
 }
 
 $('#load-audit').addEventListener('click', () => loadAudit().catch(error => showToast(error.message)));
+
+const policyDialog = $('#policy-dialog');
+const policyForm = $('#policy-form');
+let policySequence = 0;
+$('#policy-cancel').onclick = () => policyDialog.close();
+policyDialog.addEventListener('close', () => {
+  policySequence++;
+  policyForm.onsubmit = null;
+  $('#policy-fields').replaceChildren();
+});
+
+async function editPolicy(kind, item) {
+  const request = ++policySequence;
+  const visitor = kind === 'name';
+  const base = visitor ? 'access/' : 'control/' + kind + '/';
+  const endpoint = '/api/v1/' + base + encodeURIComponent(visitor ? item.domain : item.id) +
+    (item.revision ? '?revision=' + encodeURIComponent(item.revision) : '');
+  const current = await api(endpoint);
+  if (request !== policySequence || policyDialog.open) return;
+  const fields = $('#policy-fields');
+  fields.replaceChildren();
+  text('policy-title', (visitor ? 'Visitor access · ' : 'Limits · ') + (item.domain || item.label || item.email || item.id));
+  text('policy-help', visitor
+    ? 'HTTPS username is tunnl. IP lists accept comma-separated addresses or CIDRs. Deny rules take priority. Changes disconnect this tunnel.'
+    : formatBytes(current.traffic.bytes) + ' outbound this UTC month. Zero uses account defaults or leaves a managed token unrestricted. Saving disconnects affected clients.');
+  const add = (name, title, type = 'text', max) => {
+    const label = document.createElement('label');
+    label.textContent = title;
+    const input = document.createElement('input');
+    input.type = type;
+    input.name = name;
+    if (type === 'datetime-local') {
+      if (current[name]) input.value = new Date(current[name] * 1000).toISOString().slice(0, 16);
+    } else if (type === 'number') {
+      input.value = current[name];
+      input.min = 0;
+      input.max = max;
+      input.required = true;
+    } else if (type === 'password') {
+      input.minLength = 12;
+      input.maxLength = 72;
+      input.autocomplete = 'new-password';
+      input.placeholder = current.protected ? 'Keep existing' : 'Optional';
+    } else if (type !== 'checkbox') {
+      input.value = current[name] || '';
+    }
+    label.append(input);
+    fields.append(label);
+  };
+  if (visitor) {
+    add('allow', 'Allow IPs');
+    add('deny', 'Deny IPs');
+    add('password', 'New password', 'password');
+    if (current.protected) add('clear', 'Remove password', 'checkbox');
+  } else {
+    add('tunnels', 'Tunnels and names', 'number', 100);
+    add('rps', 'Requests per second', 'number', 10000);
+    add('mib', 'Outbound MiB/s', 'number', 1024);
+    add('monthly', 'Monthly outbound bytes', 'number', 1e15);
+    if (kind === 'token') add('scope', 'Restrict to one name');
+  }
+  if (kind !== 'account') add('expires', 'Expires (UTC)', 'datetime-local');
+  const error = $('#policy-error');
+  error.hidden = true;
+  const save = policyForm.querySelector('button[type=submit]');
+  save.disabled = false;
+  policyForm.onsubmit = async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    const changes = visitor ? {version: current.version} : {};
+    for (const input of fields.querySelectorAll('input')) {
+      let value = input.value;
+      if (input.type === 'checkbox') value = input.checked;
+      if (input.type === 'number') value = input.valueAsNumber;
+      if (input.type === 'datetime-local') value = value ? Date.parse(value + 'Z') / 1000 : 0;
+      changes[input.name] = value;
+    }
+    save.disabled = true;
+    try {
+      await api(endpoint, {method: 'PUT', body: JSON.stringify(changes)});
+      if (request !== policySequence) return;
+      policyDialog.close();
+      showToast('Access settings saved');
+      refreshStatus().catch(() => {});
+    } catch (reason) {
+      if (request !== policySequence) return;
+      error.hidden = false;
+      error.textContent = reason.message;
+      save.disabled = false;
+    }
+  };
+  policyDialog.showModal();
+}

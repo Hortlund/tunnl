@@ -12,7 +12,7 @@ Classic managed and bootstrap tokens work in every mode and bypass account quota
 
 ## 1. Prepare one cloud VM
 
-Use a Linux VM with Docker Compose, a static address and durable local storage. Allow **443/TCP and 443/UDP** for the default configuration. QUIC needs UDP even for browser WebSockets. Keep 9090 and 80 closed externally. Use a single replica with a persistent Docker volume at `/data`. An HTTP-only platform cannot run the relay. Replicas cannot share its live tunnel registry.
+Use a Linux VM with Docker Compose, a static address and durable local storage. Allow **443/TCP and 443/UDP** for the default configuration. Clients prefer QUIC and can fall back to multiplexed TLS on the HTTPS port. Use direct DNS or TCP pass-through for the relay hostname. Keep 9090 and 80 closed externally. Use a single replica with a persistent Docker volume at `/data`. An HTTP-only platform cannot run the relay. Replicas cannot share its live tunnel registry.
 
 Use a dedicated registrable domain for tunnels. Point `*.example.com` at this VM. Create explicit DNS-only records for `relay.example.com` and `www.example.com` at the same address. The [admin DNS preview](admin.md) includes both when accounts are enabled. Browser cookies and redirects use the exact portal host. The portal limits by direct peer IP, so a shared proxy would pool customers under one limit. See [DNS, certificates and firewall setup](production.md#1-set-up-dns-and-firewall-rules).
 
@@ -40,7 +40,7 @@ TUNNL_ACCOUNT_RPS=25
 TUNNL_ACCOUNT_EGRESS_MIB=8
 ```
 
-To serve HTTPS on TCP 443 and QUIC on UDP 8443, set `TUNNL_PUBLIC_QUIC_PORT=8443` and open that UDP port instead of UDP 443. Compose publishes the new port and both setup screens advertise it. Portal URLs and OIDC callbacks continue to use the HTTPS port.
+To serve HTTPS on TCP 443 and QUIC on UDP 8443, set `TUNNL_PUBLIC_QUIC_PORT=8443` and open that UDP port instead of UDP 443. Compose publishes the new port and both setup screens advertise it. Add `--tcp-port 443` to tunnel commands when the TCP and UDP ports differ. Portal URLs and OIDC callbacks continue to use the HTTPS port.
 
 To change the relay hostname, set `TUNNL_PUBLIC_QUIC_HOST` and point that DNS-only record at the VM. Automatic ACME covers a single label such as `edge.example.com`. For a deeper name or a different domain, supply a manual certificate covering both the tunnel wildcard and the relay hostname. Startup checks that the certificate covers the portal at `www.example.com` when accounts are enabled.
 
@@ -52,7 +52,7 @@ Compose publishes the admin port on host loopback. Restrict direct access to the
 
 The installer updater preserves your Compose file. [Back up the deployment](production.md#5-back-up-and-restore) before changing it. Keep the existing project name, volume, credentials and local overrides. Use a relay image that supports accounts and make these edits in the installed `docker-compose.yml`, using the [current template](../deploy/docker-compose.yml) as a reference.
 
-1. Under `services.tunnld.environment`, copy the account mappings from `TUNNL_ACCOUNTS` through `TUNNL_ACCOUNT_EGRESS_MIB`, including the OIDC and allowlist settings.
+1. Under `services.tunnld.environment`, copy the account mappings from `TUNNL_ACCOUNTS` through `TUNNL_ACCOUNT_EGRESS_MIB`, including the OIDC and allowlist settings. Copy the optional settings in [the current Compose file](../deploy/docker-compose.yml) for monthly quotas, custom hostnames, roles, audit retention and update checks.
 2. Add both public QUIC mappings to the same environment block.
 
    ```yaml
@@ -93,14 +93,14 @@ docker compose exec -T tunnld /usr/local/bin/tunnld admin status
 docker compose exec -T tunnld /usr/local/bin/tunnld admin accounts list
 ```
 
-The configuration check validates local settings and storage. It does not contact the providers. Open `https://www.example.com`, sign in, and create a token. Save it at the CLI prompt. Each account has one current token. Rotation closes connected clients and preserves names. Reserve a name in the portal or on first connection.
+The configuration check validates local settings and storage. It does not contact the providers. Open `https://www.example.com`, sign in, and create a token. Save it at the CLI prompt. Each account has a primary token and up to 20 [device tokens](management.md#credentials-and-quotas). Rotation disconnects clients using that credential and preserves names. Reserve a name in the portal or on first connection.
 
 ```sh
 tunnl configure --server relay.example.com:443 --port 3001
 tunnl http --server relay.example.com:443 --port 3001 --domain=my-demo
 ```
 
-Visit the printed URL from another network. Anyone with the URL can reach the app. **Private mode controls who can publish a tunnel.** Protect sensitive apps at the origin.
+Visit the printed URL from another network. Anyone with the URL can reach the app by default. [Set visitor rules](management.md) before publishing sensitive content. **Private mode controls who can publish a tunnel.** Protect sensitive apps at the origin.
 
 Disconnect a tunnel before releasing its name. If you release and reclaim a name in another tab, the portal rejects a release from the old page with HTTP 409. Refresh the portal to review the current reservation.
 

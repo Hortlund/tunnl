@@ -37,6 +37,15 @@ async function checkTokenCopy(page) {
   assert(await page.evaluate(() => window.copied === document.querySelector("#created-secret").textContent));
   await page.click("#secret-dialog [value=done]");
   await page.waitForFunction(() => !document.querySelector("#created-secret").textContent);
+  const limits = page.locator("#token-rows tr").filter({hasText: "first"}).getByRole("button", {name: "Limits"});
+  await limits.click();
+  await page.fill("#policy-fields input[name=monthly]", "10000000");
+  await page.click("#policy-form button[type=submit]");
+  await page.waitForSelector("#policy-dialog[open]", {state:"detached"});
+  await limits.click();
+  await page.waitForSelector("#policy-dialog[open]");
+  assert.equal(await page.inputValue("#policy-fields input[name=monthly]"), "10000000");
+  await page.click("#policy-cancel");
   // Another operator rotates after the row is rendered, before impact is read.
   const csrf = await page.locator('meta[name="csrf-token"]').getAttribute("content");
   await page.route("**/tokens/*/impact", async route => {
@@ -195,6 +204,15 @@ async function smoke() {
       assert.match(message, /tunnl --version.*v0\.3\.0 or newer/);
       assert.doesNotMatch(message, /tunnl doctor/);
     }
+    const visitor = page.locator("#reservation-rows").getByRole("button", {name:"Access"});
+    await visitor.click();
+    await page.fill("#policy-fields input[name=allow]", "127.0.0.1/32");
+    await page.click("#policy-form button[type=submit]");
+    await page.waitForSelector("#policy-dialog[open]", {state:"detached"});
+    await visitor.click();
+    await page.waitForSelector("#policy-dialog[open]");
+    assert.equal(await page.inputValue("#policy-fields input[name=allow]"), "127.0.0.1/32");
+    await page.click("#policy-cancel");
     // Simulate a stale confirmation and verify the dashboard refreshes
     // without automatically retrying the destructive operation.
     await page.route("**/reservations/upgrade?*", async route => {

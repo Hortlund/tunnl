@@ -18,6 +18,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	quic "github.com/quic-go/quic-go"
@@ -42,6 +43,10 @@ var (
 )
 
 type Config struct {
+	CustomDomains      bool
+	AuditDays          int
+	AdminUsers         string
+	CheckUpdates       bool
 	Portal             PortalConfig
 	HTTPAddr           string
 	HTTPSAddr          string
@@ -71,6 +76,8 @@ type Config struct {
 }
 
 type Server struct {
+	latest            atomic.Value
+	managed           map[string]*usage // guarded by tokenMu
 	history           history
 	portal            *portal
 	config            Config
@@ -104,6 +111,15 @@ func newServer(config Config, checkOnly bool) (*Server, error) {
 		return nil, err
 	}
 	config.BaseDomain = baseDomain
+	if config.AuditDays == 0 {
+		config.AuditDays = 90
+	}
+	if config.AuditDays < 1 || config.AuditDays > 3650 {
+		return nil, errors.New("audit retention must be 1 to 3650 days")
+	}
+	if config.CustomDomains && (!config.ACMEEnabled || config.Portal.Mode == "" || config.PublicPort != 443) {
+		return nil, errors.New("custom domains require accounts, automatic ACME and external HTTPS port 443")
+	}
 	if err := config.Portal.validate(config); err != nil {
 		return nil, err
 	}
@@ -216,16 +232,22 @@ func configureServer(config Config, database *store.Store, managedTokens int) (*
 		return nil, errors.New("at least one client token or an enabled admin listener is required")
 	}
 	service := &Server{config: config, store: database, registry: newRegistry(), metrics: newMetrics(), logger: config.Logger}
+	var business http.Handler
+	if config.Portal.Mode != "" {
+		service.portal = newPortal(service)
+		business = service.portal.billing.Admin
+	}
 	if config.AdminAddr != "" || config.AdminPublic {
 		handler, err := admin.NewHandler(config.AdminToken, service, config.Logger, config.AdminProxyCIDRs...)
 		if err != nil {
 			return nil, fmt.Errorf("configure admin listener: %w", err)
 		}
+		if err = handler.ConfigureOperators(config.AdminUsers, business); err != nil {
+			return nil, err
+		}
 		service.admin = handler.Routes()
 	}
-	if config.Portal.Mode != "" {
-		service.portal = newPortal(service)
-	}
+
 	return service, nil
 }
 
@@ -278,6 +300,7 @@ func (s *Server) Run(ctx context.Context) error {
 	defer stopMetrics()
 	s.metrics.sample(s.registry.count())
 	go s.sampleMetrics(metricsCtx)
+	go s.housekeeping(metricsCtx)
 	if s.portal != nil {
 		go s.portal.run(metricsCtx)
 	}
@@ -326,6 +349,13 @@ func (s *Server) Run(ctx context.Context) error {
 	go func() { errorsChannel <- s.acceptTunnels(acceptCtx, listener) }()
 	for index, httpServer := range servers {
 		tcpListener := listeners[index]
+		if httpServer.TLSConfig != nil {
+			s.enableTCP(acceptCtx, httpServer)
+			if s.config.CustomDomains {
+				s.enableAliases(httpServer.TLSConfig)
+				go s.renewAliases(acceptCtx)
+			}
+		}
 		go func() {
 			if httpServer.TLSConfig != nil {
 				errorsChannel <- httpServer.ServeTLS(tcpListener, "", "")
@@ -395,7 +425,7 @@ func (s *Server) acceptTunnels(ctx context.Context, listener *quic.Listener) err
 		}
 		select {
 		case pending <- struct{}{}:
-			go s.handleTunnel(ctx, conn, func() { <-pending })
+			go s.handleTunnel(ctx, protocol.QUIC{Conn: conn}, func() { <-pending })
 		default:
 			_ = conn.CloseWithError(5, "relay is busy, retry shortly")
 		}
@@ -435,7 +465,7 @@ func (s *Server) publicURL(domain string) string {
 	return url
 }
 
-func (s *Server) handleTunnel(ctx context.Context, conn *quic.Conn, handshakeDone func()) {
+func (s *Server) handleTunnel(ctx context.Context, conn protocol.Connection, handshakeDone func()) {
 	var release sync.Once
 	defer release.Do(handshakeDone)
 	defer conn.CloseWithError(0, "tunnel session ended")
@@ -483,7 +513,7 @@ func (s *Server) handleTunnel(ctx context.Context, conn *quic.Conn, handshakeDon
 			// A previous connection may still be waiting for its heartbeat timeout.
 			// Signal capacity separately from permanent handshake rejections.
 			_ = conn.CloseWithError(protocol.CapacityCode, err.Error())
-		} else if errors.Is(err, errAuthentication) || errors.Is(err, store.ErrDomainTaken) || errors.Is(err, errTemporaryDomain) || errors.Is(err, errRelayDomain) || errors.Is(err, errLimit) {
+		} else if errors.Is(err, errExpired) || errors.Is(err, errAuthentication) || errors.Is(err, store.ErrDomainTaken) || errors.Is(err, errTemporaryDomain) || errors.Is(err, errRelayDomain) || errors.Is(err, errLimit) {
 			reject(err.Error())
 		} else {
 			s.logger.Warn("register tunnel", "error", err)
@@ -494,6 +524,10 @@ func (s *Server) handleTunnel(ctx context.Context, conn *quic.Conn, handshakeDon
 	domain := value.domain
 	s.metrics.totalConnections.Add(1)
 	defer s.registry.unregister(value)
+	if value.expires > 0 {
+		timer := time.AfterFunc(time.Until(time.Unix(value.expires, 0)), func() { s.registry.disconnect(func(v *session) bool { return v == value }) })
+		defer timer.Stop()
+	}
 	reportedDomain := domain
 	if hello.Domain == "" && !hello.EphemeralNames {
 		// Older clients would persist Domain and request a durable reservation on reconnect.
@@ -523,7 +557,7 @@ func (s *Server) handleTunnel(ctx context.Context, conn *quic.Conn, handshakeDon
 	}
 }
 
-func (s *Server) registerTunnel(ctx context.Context, conn *quic.Conn, hello protocol.Hello) (*session, error) {
+func (s *Server) registerTunnel(ctx context.Context, conn protocol.Connection, hello protocol.Hello) (*session, error) {
 	s.tokenMu.Lock()
 	defer s.tokenMu.Unlock()
 	domain := hello.Domain
@@ -533,6 +567,7 @@ func (s *Server) registerTunnel(ctx context.Context, conn *quic.Conn, hello prot
 	tokenHash := hashToken(hello.Token)
 	owner := tokenHash
 	var usage *usage
+	var expires int64
 	valid, err := s.authenticate(ctx, hello.Token)
 	if err != nil {
 		return nil, err
@@ -541,7 +576,13 @@ func (s *Server) registerTunnel(ctx context.Context, conn *quic.Conn, hello prot
 		if s.portal == nil {
 			return nil, errAuthentication
 		}
-		owner, usage, err = s.portal.authorizeTunnel(ctx, tokenHash, domain)
+		owner, usage, err = s.portal.authorize(ctx, tokenHash, domain, &expires)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if valid {
+		usage, expires, err = s.managedUsage(ctx, tokenHash, domain)
 		if err != nil {
 			return nil, err
 		}
@@ -567,7 +608,20 @@ func (s *Server) registerTunnel(ctx context.Context, conn *quic.Conn, hello prot
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	rule, err := s.store.Rule(ctx, domain)
+	if err != nil {
+		return nil, err
+	}
+	access, err := parseRule(rule)
+	if err != nil {
+		return nil, err
+	}
+	expires = deadline(expires, rule.Expires)
+	if expires > 0 && expires <= time.Now().Unix() {
+		return nil, errExpired
+	}
 	value := &session{
+		access: access, expires: expires,
 		domain: domain, tokenHash: tokenHash, owner: owner, usage: usage, remote: conn.RemoteAddr().String(),
 		connectedAt: time.Now().UTC(), conn: conn, reportsResponseSource: hello.ResponseSource,
 		supportsWebSocket: hello.WebSocket,
@@ -675,31 +729,48 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 	s.metrics.totalRequests.Add(1)
 	host := hostWithoutPort(request.Host)
 	suffix := "." + s.config.BaseDomain
-	if !strings.HasSuffix(strings.ToLower(host), suffix) {
-		s.metrics.otherResponses.Add(1)
-		http.Error(writer, "unknown tunnl host", http.StatusNotFound)
-		return
-	}
 	domain := strings.TrimSuffix(strings.ToLower(host), suffix)
+	var alias store.Alias
+	if !strings.HasSuffix(strings.ToLower(host), suffix) {
+		var err error
+		if request.TLS == nil || !strings.EqualFold(request.TLS.ServerName, host) {
+			err = errAuthentication
+		} else {
+			alias, err = s.checkAlias(request.Context(), strings.ToLower(host))
+		}
+		if err != nil {
+			s.metrics.otherResponses.Add(1)
+			http.Error(writer, "unknown tunnl host", http.StatusNotFound)
+			return
+		}
+		domain = alias.Domain
+	}
 	if strings.Contains(domain, ".") {
 		s.metrics.otherResponses.Add(1)
 		http.Error(writer, "invalid tunnl host", http.StatusNotFound)
 		return
 	}
 	value := s.registry.lookup(domain)
-	if value == nil {
+	if value == nil || alias.Host != "" && alias.Owner != value.owner {
 		s.metrics.otherResponses.Add(1)
 		writer.Header().Set("Cache-Control", "no-store")
 		http.NotFound(writer, request)
 		return
 	}
 	started := time.Now()
-	result := admin.Request{Outcome: "relay"}
+	result := inspectRequest(request)
 	defer func() { s.history.record(value, started, request.Method, result) }()
 	// A visitor can disconnect before we attempt any response.
 	reject := func(message string, status int) {
 		result.Status = status
 		http.Error(writer, message, status)
+	}
+	if code := value.access.authorize(writer, request); code != 0 {
+		writer.Header().Set("Cache-Control", "private, no-store")
+		result.Outcome = "denied"
+		s.metrics.otherResponses.Add(1)
+		reject(http.StatusText(code), code)
+		return
 	}
 	if u := value.usage; u != nil {
 		if !u.acquire() {
@@ -711,6 +782,16 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 			return
 		}
 		defer u.release()
+		if err := u.meter(request.Context(), 0, 1); err != nil {
+			result.Outcome = "limited"
+			s.metrics.limitedRequests.Add(1)
+			if errors.Is(err, store.ErrQuota) {
+				reject("monthly outbound quota reached", 429)
+			} else {
+				reject("usage service unavailable", 503)
+			}
+			return
+		}
 	}
 	websocket := protocol.IsWebSocketRequest(request)
 	if len(request.Header.Values("Upgrade")) > 0 && !websocket {
@@ -749,6 +830,8 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 	})
 	defer stopOnCancel()
 
+	defer stream.Close()
+	defer stream.CancelRead(0)
 	outgoing := request.Clone(request.Context())
 	outgoing.RequestURI = ""
 	removeHopByHopHeaders(outgoing.Header)
@@ -756,8 +839,6 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 
 	if websocket {
 		// Keep the request side open for frames after a successful handshake.
-		defer stream.Close()
-		defer stream.CancelRead(3)
 		outgoing.Close = false
 		setWebSocketHeaders(outgoing.Header)
 		if err := outgoing.Write(stream); err != nil {
@@ -777,7 +858,7 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 				stream.CancelWrite(3)
 				return
 			}
-			_ = stream.Close()
+			protocol.FinishUpload(stream)
 		}()
 		defer finishRequestWrite(controller, request, stream, requestWrite)
 	}
@@ -803,6 +884,9 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 	// The relay controls indexing for public tunnel URLs.
 	response.Header.Del("X-Robots-Tag")
 	copyHeaders(writer.Header(), response.Header)
+	if rule := value.access.rule; rule.Password != "" || rule.Allow != "" || rule.Deny != "" || rule.Expires != 0 {
+		writer.Header().Set("Cache-Control", "private, no-store")
+	}
 	writer.Header().Set("Via", "tunnl")
 	if response.StatusCode == http.StatusSwitchingProtocols {
 		// After hijacking, the socket signals disconnects directly to the bridge.
@@ -827,6 +911,10 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 	s.metrics.responseBytes.Add(uint64(written))
 	if err != nil {
 		stream.CancelRead(3)
+		if destination.err != nil && request.Context().Err() == nil && value.usage != nil {
+			result.Outcome = "interrupted"
+			panic(http.ErrAbortHandler)
+		}
 		if destination.err != nil || request.Context().Err() != nil {
 			result.Outcome = "canceled"
 			return
@@ -851,7 +939,7 @@ func (s *Server) proxy(writer http.ResponseWriter, request *http.Request) {
 	}
 }
 
-func (s *Server) serveWebSocket(writer http.ResponseWriter, value *session, stream *quic.Stream, frames io.Reader, result *admin.Request) {
+func (s *Server) serveWebSocket(writer http.ResponseWriter, value *session, stream protocol.Stream, frames io.Reader, result *admin.Request) {
 	session := value.conn.Context()
 	header := writer.Header()
 	conn, buffered, err := http.NewResponseController(writer).Hijack()
@@ -934,6 +1022,7 @@ func (socket *publicWebSocket) Write(data []byte) (int, error) {
 		socket.pacingStart = time.Now()
 		socket.pacingMu.Unlock()
 		err := socket.usage.pace(socket.ctx, len(data))
+
 		socket.pacingMu.Lock()
 		socket.paced += time.Since(socket.pacingStart)
 		socket.pacingStart = time.Time{}
@@ -942,7 +1031,14 @@ func (socket *publicWebSocket) Write(data []byte) (int, error) {
 			return 0, err
 		}
 	}
-	n, err := socket.WriteCloser.Write(data)
+	size, limitErr := socket.usage.charge(socket.ctx, len(data))
+	if size == 0 && limitErr != nil {
+		return 0, limitErr
+	}
+	n, err := socket.WriteCloser.Write(data[:size])
+	if err == nil {
+		err = limitErr
+	}
 	socket.written += int64(n)
 	socket.metrics.responseBytes.Add(uint64(n))
 	return n, err
@@ -995,7 +1091,15 @@ func (w *publicResponseWriter) Write(data []byte) (int, error) {
 		w.err = err
 		return 0, err
 	}
-	n, err := w.Writer.Write(data)
+	size, limitErr := w.usage.charge(w.ctx, len(data))
+	if size == 0 && limitErr != nil {
+		w.err = limitErr
+		return 0, limitErr
+	}
+	n, err := w.Writer.Write(data[:size])
+	if err == nil {
+		err = limitErr
+	}
 	if err == nil && w.flush != nil {
 		err = w.flush()
 	}
@@ -1003,7 +1107,7 @@ func (w *publicResponseWriter) Write(data []byte) (int, error) {
 	return n, err
 }
 
-func finishRequestWrite(controller *http.ResponseController, request *http.Request, stream *quic.Stream, writeDone <-chan struct{}) {
+func finishRequestWrite(controller *http.ResponseController, request *http.Request, stream protocol.Stream, writeDone <-chan struct{}) {
 	select {
 	case <-writeDone:
 		return

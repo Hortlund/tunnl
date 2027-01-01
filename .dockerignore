@@ -12,3 +12,7 @@ internal/admin/telemetry_test.mjs
 deploy/certs
 deploy/backups
 deploy/.update.*
+
+deploy/.relay-*
+deploy/docker-compose.override.yml
+**/__pycache__

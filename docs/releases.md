@@ -4,6 +4,10 @@ CI validates pull requests and pushes to `main` and `release/*`. It runs the Go 
 
 Versioned releases build and validate the exact commit being released. Once the Release workflow passes, GitHub Releases contain separate `tunnl` and `tunnld` archives for Linux, macOS, and Windows on AMD64 and ARM64. The server image is available for Linux AMD64 and ARM64 at `ghcr.io/hortlund/tunnl-server`. Each release includes `checksums.txt` for the archives and `release.json` with the exact source SHA and image digest.
 
+## Data compatibility for the 1.0 candidate
+
+This checkout migrates SQLite to schema 9 at startup. Save the original volume, configuration and exact image digest first. An older binary cannot read the upgraded schema. Restore the matching pre-upgrade snapshot and binary together on an isolated volume. Reconcile writes, deleted accounts and revoked credentials before routing traffic. Follow the [operations runbook](operations.md) for the rehearsal and record the results against the [remaining release checks](roadmap.md).
+
 ## Upgrading from v0.1.0
 
 Use these commands **after** the selected version is published. For a staging rehearsal, replace `v0.2.0` with the published candidate tag in both the installer URL and the version argument.
@@ -58,6 +62,8 @@ gh workflow run release.yml --ref main -f tag=v1.2.0-rc.2 -f source_sha="$releas
 Use the versioned candidate image in staging. Check the [production smoke test](production.md) and the installer or binary on the platforms affected by the change.
 
 ## Before publishing stable
+
+Release CI scans both native Linux image builds from the selected source. A fixable critical finding or an unavailable scanner fails the release check. Review the full report, including lower severities. The scheduled scan runs independently against the default branch.
 
 - Pass the [CI matrix](../.github/workflows/ci.yml) and [release dry run](#create-and-test-a-release-candidate) on the reviewed source. Publish a candidate and verify its archives, checksums and image digest.
 - Repeat the upgrade with published artifacts on a disposable Linux host with TLS. Exercise both failed preflight and failed startup. Time the interruption and [restore](production.md#5-back-up-and-restore) and record results in the runbook. Recovery after an image switch is manual.

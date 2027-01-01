@@ -141,7 +141,7 @@ ALTER TABLE accounts ADD COLUMN customer_pending INTEGER NOT NULL DEFAULT 0;
 `, `
 ALTER TABLE domain_reservations ADD COLUMN revision TEXT NOT NULL DEFAULT '';
 UPDATE domain_reservations SET revision=lower(hex(randomblob(16)));
-`}
+`, managementSchema, extensionSchema}
 
 func migrate(ctx context.Context, db *sql.DB, migrations []string, finish func(*sql.Conn) error) error {
 	conn, err := db.Conn(ctx)
@@ -189,6 +189,13 @@ func (s *Store) Reserve(ctx context.Context, domain, tokenHash string) error {
 	err = tx.QueryRowContext(ctx, "SELECT token_hash FROM domain_reservations WHERE domain = ?", domain).Scan(&owner)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
+		var retired bool
+		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM retired_names WHERE domain=? AND expires>?)", domain, now).Scan(&retired); err != nil {
+			return err
+		}
+		if retired {
+			return ErrDomainTaken
+		}
 		// A new claim needs a fresh revision even if the same owner reclaims
 		// the name in the same second. Reconnects keep the original revision.
 		if _, err = tx.ExecContext(ctx, `INSERT INTO domain_reservations(domain, token_hash, created_at, last_seen_at, revision)

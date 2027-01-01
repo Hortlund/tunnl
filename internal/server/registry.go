@@ -13,6 +13,9 @@ import (
 )
 
 type session struct {
+	access  access
+	expires int64
+
 	owner                 string
 	usage                 *usage
 	domain                string
@@ -26,7 +29,7 @@ type session struct {
 
 type tunnelConnection interface {
 	Context() context.Context
-	OpenStreamSync(context.Context) (*quic.Stream, error)
+	OpenStreamSync(context.Context) (protocol.Stream, error)
 	CloseWithError(quic.ApplicationErrorCode, string) error
 }
 
@@ -123,19 +126,19 @@ func (r *registry) lookup(domain string) *session {
 
 var errWebSocketUnsupported = errors.New("WebSockets require an updated tunnl client and relay")
 
-func (s *session) openStream(ctx context.Context, websocket bool) (*quic.Stream, error) {
+func (s *session) openStream(ctx context.Context, websocket bool) (protocol.Stream, error) {
 	if websocket && !s.supportsWebSocket {
 		return nil, errWebSocketUnsupported
 	}
 	return s.conn.OpenStreamSync(ctx)
 }
 
-func (r *registry) openStream(ctx context.Context, value *session, websocket bool) (*quic.Stream, *session, error) {
+func (r *registry) openStream(ctx context.Context, value *session, websocket bool) (protocol.Stream, *session, error) {
 	stream, err := value.openStream(ctx, websocket)
 	if err != nil && ctx.Err() == nil {
 		// Stream opens can fail before the old connection's context is canceled.
 		// Retry before sending any bytes, and keep the request with its original owner.
-		if replacement := r.lookup(value.domain); replacement != nil && replacement != value && replacement.tokenHash == value.tokenHash {
+		if replacement := r.lookup(value.domain); replacement != nil && replacement != value && replacement.tokenHash == value.tokenHash && replacement.access.rule.Version == value.access.rule.Version && replacement.usage == value.usage {
 			stream, err := replacement.openStream(ctx, websocket)
 			return stream, replacement, err
 		}

@@ -19,6 +19,9 @@ type PortalConfig struct {
 	Mode, Issuer, ClientID, Secret string
 	Emails                         []string
 	Plans                          Plans
+	MonthlyBytes                   int64
+	UniqueEmail                    bool
+	SignupsPerDay                  int
 	Limit, RPS, EgressMiB          int
 }
 
@@ -35,6 +38,9 @@ func (p PortalConfig) validate(c Config) error {
 	u, err := url.Parse(p.Issuer)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || p.ClientID == "" || p.Secret == "" {
 		return errors.New("configure an HTTPS OIDC issuer, client ID and secret")
+	}
+	if p.MonthlyBytes < 0 || p.MonthlyBytes > 1e15 || p.SignupsPerDay < 0 {
+		return errors.New("invalid monthly byte or signup limit")
 	}
 	if p.EgressMiB < 0 || p.EgressMiB > 1024 {
 		return errors.New("account egress must be between 0 and 1024 MiB/s")
@@ -78,6 +84,9 @@ var errLimit = errors.New("account reservation limit reached")
 var errCapacity = errors.New("account tunnel limit reached")
 
 type usage struct {
+	db         *store.Store
+	owner      string
+	monthly    atomic.Int64
 	limiter    *rate.Limiter
 	egress     *rate.Limiter
 	concurrent atomic.Int64
@@ -87,10 +96,10 @@ type usage struct {
 }
 
 func (u *usage) acquire() bool {
-	if !u.limiter.Allow() {
+	if u.limiter != nil && !u.limiter.Allow() {
 		return false
 	}
-	if u.concurrent.Add(1) > 64 {
+	if u.concurrent.Add(1) > 64 && u.limiter != nil {
 		u.release()
 		return false
 	}
@@ -100,7 +109,13 @@ func (u *usage) release() { u.concurrent.Add(-1) }
 
 // Caller holds tokenMu through registration, including the reservation write.
 func (p *portal) authorizeTunnel(ctx context.Context, hash, domain string) (string, *usage, error) {
-	a, err := p.s.store.AccountByToken(ctx, hash)
+	return p.authorize(ctx, hash, domain, nil)
+}
+func (p *portal) authorize(ctx context.Context, hash, domain string, expires *int64) (string, *usage, error) {
+	a, until, err := p.loginToken(ctx, hash, domain)
+	if expires != nil {
+		*expires = until
+	}
 	if errors.Is(err, sql.ErrNoRows) || err == nil && !p.cfg.active(a) {
 		return "", nil, errAuthentication
 	}
@@ -108,7 +123,10 @@ func (p *portal) authorizeTunnel(ctx context.Context, hash, domain string) (stri
 		return "", nil, err
 	}
 	owner := a.Owner()
-	tier := p.cfg.tier(a)
+	tier, err := p.resolveTier(ctx, a)
+	if err != nil {
+		return "", nil, err
+	}
 	p.syncUsage(owner, tier)
 	if domain != "" {
 		names, err := p.s.store.OwnedDomains(ctx, owner)
@@ -126,9 +144,7 @@ func (p *portal) authorizeTunnel(ctx context.Context, hash, domain string) (stri
 	}
 	u := p.usage[owner]
 	if u == nil {
-		u = &usage{limits: tier.Limits, limiter: rate.NewLimiter(rate.Limit(tier.RPS), tier.RPS)}
-		mib := tier.EgressMiB
-		u.egress = rate.NewLimiter(rate.Limit(mib<<20), mib<<20)
+		u = newUsage(p.s.store, owner, tier.Limits)
 		p.usage[owner] = u
 	}
 	u.last = time.Now()
@@ -221,7 +237,7 @@ func (p PortalConfig) egress() int {
 // Pace response payloads across every connection for the same account.
 // The relay's ordinary Copy buffers fit within a single burst.
 func (u *usage) pace(ctx context.Context, n int) error {
-	if u == nil {
+	if u == nil || u.egress == nil {
 		return nil
 	}
 	for n > 0 {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/Hortlund/tunnl/internal/client"
 	"github.com/Hortlund/tunnl/internal/names"
+	"golang.org/x/net/http/httpguts"
 )
 
 const profileUsage = `Usage:
@@ -101,6 +102,11 @@ func showProfile(profile string) error {
 	if err != nil {
 		return err
 	}
+	printProfile(tunnels)
+	return nil
+}
+
+func printProfile(tunnels []profileTunnel) {
 	for _, tunnel := range tunnels {
 		domain := tunnel.Domain
 		if domain == "" {
@@ -112,7 +118,6 @@ func showProfile(profile string) error {
 		}
 		fmt.Println()
 	}
-	return nil
 }
 
 func runProfile(ctx context.Context, args []string) error {
@@ -226,6 +231,9 @@ type profileTunnel struct {
 }
 
 func (t *profileTunnel) validate() error {
+	if t.HostHeader != "" && !httpguts.ValidHostHeader(t.HostHeader) {
+		return errors.New("invalid Host header")
+	}
 	if _, err := targetURL(0, t.Target); err != nil {
 		return err
 	}

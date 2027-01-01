@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/assets/app.css">
   <script type="module" src="/assets/app.js"></script>
 </head>
-<body>
+<body data-role="{{.Role}}">
   <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <symbol id="i-overview" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7M5 9v11h5v-6h4v6h5V9"/></symbol>
     <symbol id="i-traffic" viewBox="0 0 24 24"><path d="M4 20v-6m5 6V9m6 11V5m5 15V2"/></symbol>
@@ -47,6 +47,7 @@
         <a href="#tunnels" data-page="tunnels"><svg class="icon" aria-hidden="true"><use href="#i-tunnels"/></svg>Tunnels</a>
         <a href="#access" data-page="access"><svg class="icon" aria-hidden="true"><use href="#i-access"/></svg>Access</a>
         <a href="#dns" data-page="dns"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>DNS &amp; TLS</a>
+      {{if .Business}}<a href="/business"><svg class="icon" aria-hidden="true"><use href="#i-traffic"/></svg>Business</a>{{end}}
       </nav>
       <div class="sidebar-foot">
         <div class="relay-summary">
@@ -60,6 +61,7 @@
     <header class="topbar">
       <div class="topbar-title">
         <span class="page-label" id="page-label">Overview</span>
+        <a id="update-link" hidden href="https://github.com/Hortlund/tunnl/releases/latest" rel="noreferrer"></a>
         <span class="relay-version mono" id="relay-version" hidden></span>
       </div>
       <div class="topbar-actions">
@@ -282,7 +284,7 @@
           <p class="table-note">Suspension disconnects all tunnels and preserves reserved names.</p>
         </section>
         <section class="card table-card">
-          <div class="card-heading"><h2>Access history</h2><button class="button button-outline" id="load-audit">Refresh history</button></div>
+          <div class="card-heading"><h2>Access history</h2><a class="button button-outline" href="/api/v1/audit/export" download>Export JSON</a><button class="button button-outline" id="load-audit">Refresh history</button></div>
           <div class="table-wrap">
             <table><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th></tr></thead><tbody id="audit-rows"></tbody></table>
           </div>
@@ -335,10 +337,22 @@
     </main>
   </div>
 
+  <dialog id="policy-dialog" aria-labelledby="policy-title">
+    <form class="dialog-content" id="policy-form">
+      <h2 id="policy-title">Access settings</h2>
+      <p id="policy-help" class="muted"></p>
+      <div id="policy-fields"></div>
+      <p id="policy-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="button button-outline" id="policy-cancel">Cancel</button>
+        <button type="submit" class="button button-primary">Save changes</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="requests-dialog" aria-labelledby="requests-title">
     <form method="dialog" class="dialog-content">
       <h2 id="requests-title">Recent requests</h2>
-      <p class="muted">Last 50 completions on this connection, from 2,048 across the relay. Cleared on restart.</p>
+      <p class="muted">Last 50 completions on this connection, from 2,048 across the relay. Cleared on restart. Paths are masked. Headers, query values and bodies are excluded.</p>
       <p id="request-owner"></p>
       <div id="requests-list" class="mono"></div>
       <div class="dialog-actions"><button class="button button-primary">Close</button></div>

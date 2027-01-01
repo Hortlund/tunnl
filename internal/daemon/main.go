@@ -77,6 +77,10 @@ func run(configure func(*server.PortalConfig) error) error {
 	adminAllowRemote := flags.Bool("admin-allow-remote", false, "allow the admin listener to bind beyond loopback")
 	adminTrustedProxies := flags.String("admin-trusted-proxies", os.Getenv("TUNNL_ADMIN_TRUSTED_PROXIES"), "comma-separated IP addresses or CIDRs trusted to forward admin client IPs")
 	cloudflareAPIToken := secretFlag(flags, "cloudflare-api-token", "TUNNL_CLOUDFLARE_API_TOKEN", "Cloudflare DNS API token")
+	monthly := flags.Int64("account-monthly-bytes", 0, "outbound account bytes per UTC month (0 for unlimited)")
+	auditDays := flags.Int("audit-days", 90, "days to retain audit entries")
+	custom := flags.Bool("custom-domains", false, "allow verified custom hostnames on ACME relays")
+	updates := flags.Bool("check-updates", false, "check GitHub for newer public server releases")
 	limit := flags.Int("account-limit", 5, "active tunnels and reserved names per portal account")
 	egress := flags.Int("account-egress-mib", 8, "response payload MiB per second per portal account")
 	rps := flags.Int("account-rps", 25, "requests per second per portal account")
@@ -119,8 +123,10 @@ func run(configure func(*server.PortalConfig) error) error {
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	config := server.Config{
+		CustomDomains: *custom, AuditDays: *auditDays, AdminUsers: os.Getenv("TUNNL_ADMIN_USERS"), CheckUpdates: *updates,
 		Portal: server.PortalConfig{
-			Mode: os.Getenv("TUNNL_ACCOUNTS"), Limit: *limit, RPS: *rps, EgressMiB: *egress,
+			MonthlyBytes: *monthly,
+			Mode:         os.Getenv("TUNNL_ACCOUNTS"), Limit: *limit, RPS: *rps, EgressMiB: *egress,
 			Issuer: os.Getenv("TUNNL_OIDC_ISSUER"), ClientID: os.Getenv("TUNNL_OIDC_CLIENT_ID"), Secret: os.Getenv("TUNNL_OIDC_CLIENT_SECRET"),
 			Emails: splitTokens(os.Getenv("TUNNL_ALLOWED_EMAILS")),
 		},
@@ -230,7 +236,7 @@ func envOr(key, fallback string) string {
 func setEnvironmentFlags(flags *flag.FlagSet) error {
 	explicit := make(map[string]bool)
 	flags.Visit(func(option *flag.Flag) { explicit[option.Name] = true })
-	for _, name := range []string{"require-tls", "acme", "acme-staging", "admin-public", "admin-allow-remote", "public-port", "public-quic-port", "trust-proxy-headers", "heartbeat-timeout", "account-limit", "account-rps", "account-egress-mib"} {
+	for _, name := range []string{"require-tls", "acme", "acme-staging", "admin-public", "admin-allow-remote", "public-port", "public-quic-port", "trust-proxy-headers", "heartbeat-timeout", "account-limit", "account-rps", "account-egress-mib", "account-monthly-bytes", "custom-domains", "check-updates", "audit-days"} {
 		key := "TUNNL_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
 		if value := os.Getenv(key); value != "" && !explicit[name] {
 			if err := flags.Set(name, value); err != nil {

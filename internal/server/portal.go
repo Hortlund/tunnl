@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Hortlund/tunnl/internal/admin"
 	"github.com/Hortlund/tunnl/internal/names"
 	"github.com/Hortlund/tunnl/internal/store"
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -55,6 +56,7 @@ func newPortal(s *Server) *portal {
 	p := &portal{s: s, cfg: s.config.Portal, origin: s.publicURL("www"), usage: make(map[string]*usage), sessions: make(map[string]portalSession), visitors: make(map[string]*rate.Limiter)}
 	if p.cfg.Plans != nil {
 		p.billing = p.cfg.Plans.Connect(BillingHost{
+			Maximum: p.cfg.limits(), Relay: s.publicQUIC(), CustomDomains: s.config.CustomDomains,
 			Store: s.store, Origin: p.origin, ApplyPlan: p.applyPlan,
 			Failure: func(message string) { s.metrics.billingFailures.Add(1); s.logger.Warn(message) },
 		})
@@ -65,7 +67,7 @@ func newPortal(s *Server) *portal {
 
 // Dashboard compiles the account page and any embedded welcome and plan blocks.
 func (b Billing) Dashboard() *template.Template {
-	page := template.Must(template.New("account").Parse(portalHTML))
+	page := template.Must(template.New("account").Funcs(template.FuncMap{"dateInput": dateInput}).Funcs(b.TemplateFuncs).Parse(portalHTML))
 	if b.Templates != "" {
 		template.Must(page.Parse(b.Templates))
 	}
@@ -123,6 +125,10 @@ func (p *portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		case "/":
 		default:
+			if page := p.billing.Public[r.URL.Path]; page != nil {
+				page(w, r)
+				return
+			}
 			http.NotFound(w, r)
 			return
 		}
@@ -185,7 +191,17 @@ func (p *portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/manage", "/checkout", "/refresh":
+	case "/feedback":
+		if p.billing.Submit == nil {
+			http.NotFound(w, r)
+			return
+		}
+		if err := p.billing.Submit(r.Context(), a, r.PostForm.Get("message")); err != nil {
+			http.Error(w, "Unable to save feedback. Enter a message of up to 1000 characters and try again.", 400)
+			return
+		}
+		http.Redirect(w, r, "/support?submitted=1", http.StatusSeeOther)
+	case "/manage", "/checkout", "/checkout-annual", "/refresh":
 		if p.billing.Action == nil {
 			http.NotFound(w, r)
 			return
@@ -203,14 +219,35 @@ func (p *portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		http.Redirect(w, r, destination, 303)
-	case "/token", "/revoke", "/release", "/reserve":
+	case "/delete":
+		if r.PostForm.Get("confirm") != a.Email || a.Email == "" || p.s.deleteAccount(r.Context(), a.ID, a.ID) != nil {
+			http.Error(w, "Unable to delete. Confirm your email, cancel any subscription and wait until the billing period ends. Contact support if this persists.", 409)
+			return
+		}
+		setCookie(w, sessionName, "", -1)
+		http.Redirect(w, r, "/", 303)
+	case "/alias":
+		if p.changeAlias(r, a) != nil {
+			http.Error(w, "Unable to verify this domain. Check your DNS TXT record, account limits and reservation.", 409)
+			return
+		}
+		http.Redirect(w, r, "/", 303)
+	case "/access":
+		if p.changeAccess(r, a) != nil {
+			http.Error(w, "Check the name, networks, password and expiry. Reload before trying again.", 409)
+			return
+		}
+		http.Redirect(w, r, "/", 303)
+	case "/token", "/revoke", "/release", "/reserve", "/device", "/remove-device":
 		secret, err := p.change(r, a.ID)
 		if err != nil {
 			http.Error(w, "Action unavailable. Refresh your account and try again.", 409)
 			return
 		}
 		if secret != "" {
-			a.Prefix = secret[:12]
+			if r.URL.Path == "/token" {
+				a.Prefix = secret[:12]
+			}
 			p.render(w, r, AccountPage{Account: a, Secret: secret})
 			return
 		}
@@ -291,7 +328,11 @@ func (p *portal) login(w http.ResponseWriter, r *http.Request) {
 	if old, err := r.Cookie(sessionName); err == nil {
 		previous = hashToken(old.Value)
 	}
-	key, err := p.startSession(ctx, identity, claims.Email, previous)
+	key, err := p.startSession(ctx, identity, claims.Email, previous, signupPeer(r.RemoteAddr))
+	if errors.Is(err, store.ErrSignup) {
+		http.Error(w, "Registration unavailable. Try your existing sign-in or contact the operator.", 403)
+		return
+	}
 	if err != nil {
 		http.Error(w, "Could not start account session", 503)
 		return
@@ -300,11 +341,25 @@ func (p *portal) login(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", 303)
 }
 
-func (p *portal) startSession(ctx context.Context, identity, email, previous string) (string, error) {
+func (p *portal) startSession(ctx context.Context, identity, email, previous string, peers ...string) (string, error) {
 	// Serialize sign-in and session creation with identity revocation.
 	p.s.tokenMu.Lock()
 	defer p.s.tokenMu.Unlock()
-	a, err := p.s.store.SignIn(ctx, p.cfg.Issuer, identity, email)
+	peer := "unknown"
+	if len(peers) > 0 {
+		peer = peers[0]
+	}
+	a, err := p.s.store.SignInLimited(ctx, p.cfg.Issuer, identity, email, peer, p.cfg.UniqueEmail, p.cfg.SignupsPerDay)
+	if errors.Is(err, store.ErrSignup) {
+		// A returning subject may now present an email already assigned to
+		// another subject. Retire only the rejected subject's old credentials.
+		// For a new signup there is no account to revoke.
+		revokeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer stop()
+		if revokeErr := p.revokeIdentityLocked(revokeCtx, identity); revokeErr != nil {
+			return "", revokeErr
+		}
+	}
 	if err != nil {
 		return "", err
 	}
@@ -338,6 +393,10 @@ func (p *portal) startSession(ctx context.Context, identity, email, previous str
 func (p *portal) revokeIdentity(ctx context.Context, identity string) error {
 	p.s.tokenMu.Lock()
 	defer p.s.tokenMu.Unlock()
+	return p.revokeIdentityLocked(ctx, identity)
+}
+
+func (p *portal) revokeIdentityLocked(ctx context.Context, identity string) error {
 	id, err := p.s.store.RevokeIdentity(ctx, identity)
 	if err != nil || id == "" {
 		return err
@@ -361,6 +420,16 @@ func (p *portal) change(r *http.Request, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if r.URL.Path == "/device" {
+		return p.device(ctx, a, r.PostForm.Get("label"), r.PostForm.Get("scope"), r.PostForm.Get("expires"))
+	}
+	if r.URL.Path == "/remove-device" {
+		hash, err := p.s.store.RemoveDevice(ctx, id, r.PostForm.Get("device"))
+		if err == nil {
+			p.s.registry.disconnectToken(hash)
+		}
+		return "", err
+	}
 	if r.URL.Path == "/reserve" {
 		domain, err := names.Normalize(r.PostForm.Get("domain"))
 		if err != nil || names.IsTemporary(domain) || p.s.isRelayDomain(domain) || !p.cfg.active(a) {
@@ -370,7 +439,11 @@ func (p *portal) change(r *http.Request, id string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if len(owned) >= p.cfg.tier(a).Limit {
+		tier, err := p.resolveTier(ctx, a)
+		if err != nil {
+			return "", err
+		}
+		if len(owned) >= tier.Limit {
 			return "", errLimit
 		}
 		return "", p.s.store.Reserve(ctx, domain, a.Owner())
@@ -394,20 +467,31 @@ func (p *portal) change(r *http.Request, id string) (string, error) {
 		prefix = secret[:12]
 		hash = hashToken(secret)
 	}
+	previous, err := p.s.store.PrimaryHash(ctx, id)
+	if err != nil {
+		return "", err
+	}
 	if err := p.s.store.SetAccountToken(ctx, id, hash, prefix); err != nil {
 		return "", err
 	}
-	p.s.registry.disconnectAccount(a.Owner())
+	if previous != "" {
+		p.s.registry.disconnectToken(previous)
+	}
 	return secret, nil
 }
 
 type accountDomain struct {
+	Requests            []admin.Request
+	Alias               string
+	Rule                store.VisitorRule
 	Name, URL, Revision string
 	Online              bool
 }
 
 // AccountPage is the data available to the portal and optional plan templates.
 type AccountPage struct {
+	Aliases                                  bool
+	Stats                                    accountStats
 	Account                                  store.Account
 	Private, Active, Returned, EmailRejected bool
 	Tier                                     string
@@ -423,6 +507,18 @@ func (p *portal) render(w http.ResponseWriter, r *http.Request, data AccountPage
 	data.Returned = r.URL.Query().Get("checkout") == "return"
 	data.Relay = p.s.publicQUIC()
 	tier := p.cfg.tier(a)
+	if a.ID != "" {
+		var err error
+		tier, err = p.resolveTier(r.Context(), a)
+		if err == nil {
+			data.Stats, err = p.stats(r.Context(), a, tier.MonthlyBytes)
+		}
+		if err != nil {
+			http.Error(w, "Usage unavailable", 503)
+			return
+		}
+	}
+	data.Aliases = p.s.config.CustomDomains && tier.CustomDomains
 	data.Tier, data.Maximum = tier.Name, p.cfg.limits()
 	data.Limit, data.RPS, data.Egress = tier.Limit, tier.RPS, tier.EgressMiB
 	if a.ID != "" {
@@ -436,8 +532,18 @@ func (p *portal) render(w http.ResponseWriter, r *http.Request, data AccountPage
 		data.Connected = len(connected)
 		for _, claim := range reservations {
 			_, online := slices.BinarySearch(connected, claim.Domain)
+			alias, err := p.s.store.AliasHost(r.Context(), claim.Domain, claim.Revision)
+			if err != nil {
+				http.Error(w, "Custom domains unavailable", 503)
+				return
+			}
+			rule, err := p.s.store.OwnedRule(r.Context(), claim.Domain, claim.Revision, a.Owner())
+			if err != nil {
+				http.Error(w, "Access settings unavailable", 503)
+				return
+			}
 			data.Domains = append(data.Domains, accountDomain{
-				Name: claim.Domain, URL: p.s.publicURL(claim.Domain), Revision: claim.Revision, Online: online,
+				Alias: alias, Rule: rule, Name: claim.Domain, URL: p.s.publicURL(claim.Domain), Revision: claim.Revision, Online: online,
 			})
 		}
 		for _, domain := range connected {
@@ -447,6 +553,16 @@ func (p *portal) render(w http.ResponseWriter, r *http.Request, data AccountPage
 			if !reserved {
 				data.Domains = append(data.Domains, accountDomain{Name: domain, URL: p.s.publicURL(domain), Online: true})
 			}
+		}
+		for i, d := range data.Domains {
+			if !d.Online {
+				continue
+			}
+			v := p.s.registry.lookup(d.Name)
+			if v == nil || v.owner != a.Owner() {
+				continue
+			}
+			data.Domains[i].Requests, _ = p.s.Requests(r.Context(), d.Name, v.connectedAt)
 		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

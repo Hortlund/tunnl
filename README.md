@@ -7,6 +7,8 @@ Run the relay, `tunnld`, on a server with a domain you control. Run the `tunnl` 
 - **Share a temporary link** for a quick test. It expires when the tunnel disconnects.
 - **Keep a named subdomain** for a demo or service you return to.
 - **Save a project profile** to start its frontend, API, or other tunnels together.
+- **Protect named previews** with a password, IP filters or an expiry, and connect your own hostname.
+- **Connect over QUIC** with automatic TLS over TCP fallback when UDP is blocked.
 - **Give each developer a client token** and manage tokens and reserved names in the optional admin panel.
 
 [Enable the account portal](docs/hosting.md) for team access or open registration with verified email. Self-hosting includes the full relay, WebSocket support, name reservations, token management, quotas and operator dashboard. You choose the limits. The default installation works without a sign-in provider.
@@ -33,6 +35,8 @@ With the v0.3.0 development client, run [`tunnl doctor`](docs/client.md#check-a-
 | [Server deployment](docs/production.md) | Docker Compose, DNS, TLS, updates, rollback, and backups |
 | [Account portal](docs/hosting.md) | Cloud VM setup, signup, account limits and launch checks |
 | [Admin panel and CLI](docs/admin.md) | Client tokens, reserved names, relay status, and Cloudflare DNS |
+| [Access controls](docs/management.md) | Visitor rules, custom domains, devices, quotas and operator roles |
+| [Operations](docs/operations.md) | Setup wizard, encrypted backups, restore drills, monitoring and load testing |
 | [Configuration reference](docs/configuration.md) | Environment variables and defaults |
 | [Development](docs/development.md) | Local setup and tests |
 | [Product roadmap](docs/roadmap.md) | Launch checks, operator tooling and team access |

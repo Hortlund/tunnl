@@ -23,6 +23,12 @@ import (
 )
 
 func TestWebSocketForwarding(t *testing.T) {
+	for _, transport := range []string{"quic", "tcp"} {
+		t.Run(transport, func(t *testing.T) { checkWebSocketForwarding(t, transport) })
+	}
+}
+
+func checkWebSocketForwarding(t *testing.T, transport string) {
 	closed := make(chan struct{}, 4)
 	waiting := make(chan struct{})
 	canceled := make(chan struct{})
@@ -84,7 +90,12 @@ func TestWebSocketForwarding(t *testing.T) {
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	httpAddr, quicAddr := freeTCPAddr(t), freeUDPAddr(t)
-	service, err := server.New(server.Config{
+	relay, httpsAddr := quicAddr, ""
+	if transport == "tcp" {
+		httpsAddr = freeTCPAddr(t)
+		relay = httpsAddr
+	}
+	service, err := server.New(server.Config{HTTPSAddr: httpsAddr,
 		HTTPAddr: httpAddr, QUICAddr: quicAddr, BaseDomain: "tunnl.test", Logger: logger,
 		Database: filepath.Join(t.TempDir(), "relay.db"), AuthTokens: []string{"test-token"},
 	})
@@ -105,7 +116,7 @@ func TestWebSocketForwarding(t *testing.T) {
 
 	ready := make(chan protocol.Welcome, 1)
 	tunnel, err := client.New(client.Config{
-		Server: quicAddr, Token: "test-token", Domain: "live", InsecureSkipVerify: true,
+		Server: relay, Transport: transport, Token: "test-token", Domain: "live", InsecureSkipVerify: true,
 		Target: targetURL(t, target.URL+"/app?base=1"), HostHeader: "local.test", Logger: logger,
 		OnReady: func(w protocol.Welcome) { ready <- w },
 	})

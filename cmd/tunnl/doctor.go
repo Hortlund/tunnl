@@ -24,10 +24,12 @@ import (
 const doctorHelp = `Usage: tunnl doctor [--port PORT | --to URL] [options]
        tunnl doctor --profile NAME [--tunnel NAME] [options]
 
-Check your app with HTTP HEAD and test DNS, QUIC and certificate trust.
+Check your app with HTTP HEAD and test DNS, relay transport and certificate trust.
 No token is sent to the relay. No public URL is created.
 
   --server HOST:PORT   Override the configured relay
+  --transport MODE     auto (default), quic or tcp
+  --tcp-port PORT      TCP port on the same relay host
   --token TOKEN        Check token presence only (prefer TUNNL_TOKEN)
   --ca-cert FILE       Trust this PEM bundle for the relay
   --domain NAME        Validate a requested name without claiming it
@@ -131,7 +133,7 @@ func runDoctor(ctx context.Context, args []string, out io.Writer) error {
 	}
 	explicit := explicitFlags(flags)
 	single := explicit["port"] || explicit["to"] || explicit["domain"] || explicit["host-header"]
-	invalid := err != nil || flags.NArg() != 0 || o.timeout <= 0 ||
+	invalid := client.ValidateTransport(o.relay.transport, o.relay.tcpPort) != nil || err != nil || flags.NArg() != 0 || o.timeout <= 0 ||
 		(explicit["port"] && explicit["to"]) || (explicit["profile"] && (single || o.profile == "")) ||
 		(explicit["tunnel"] && (o.profile == "" || o.tunnel == ""))
 	report := doctorReport{Version: 1, OK: true}
@@ -193,6 +195,12 @@ func (o doctorOptions) shareInstructions(explicit map[string]bool) string {
 		override("host-header", o.host, "HOST")
 	}
 	override("server", o.relay.server, "HOST:PORT")
+	if explicit["transport"] {
+		command += " --transport " + o.relay.transport
+	}
+	if explicit["tcp-port"] {
+		command += " --tcp-port " + strconv.Itoa(o.relay.tcpPort)
+	}
 	override("ca-cert", o.relay.caFile, "FILE")
 	if explicit["response-header-timeout"] {
 		command += " --response-header-timeout " + o.relay.responseHeaderTimeout.String()
@@ -323,8 +331,33 @@ func checkRelay(ctx context.Context, relay relayFlags) []doctorCheck {
 		}
 	}
 	checks := []doctorCheck{passed("dns_ok", "Relay address resolved.")}
-	err = client.ProbeRelay(ctx, net.JoinHostPort(ip.String(), port), host, roots)
+	address := net.JoinHostPort(ip.String(), port)
 	var cert *tls.CertificateVerificationError
+	if relay.transport != "tcp" {
+		probeCtx := ctx
+		if relay.transport != "quic" {
+			var stop context.CancelFunc
+			probeCtx, stop = context.WithTimeout(ctx, client.FallbackDelay)
+			defer stop()
+		}
+		err = client.ProbeRelay(probeCtx, address, host, roots)
+	}
+	if relay.transport == "tcp" || (relay.transport != "quic" && err != nil && !errors.As(err, &cert) && ctx.Err() == nil) {
+		tcpErr := client.ProbeTCP(ctx, address, host, relay.tcpPort, roots)
+		switch {
+		case tcpErr == nil:
+			message := "TCP handshake completed."
+			if relay.transport != "tcp" {
+				message = "QUIC unavailable. TCP fallback succeeded."
+			}
+			return append(checks, passed("tcp_ok", message), passed("tls_ok", "Relay certificate is trusted for this host."))
+		case errors.As(tcpErr, &cert):
+			return append(checks, failed("tls_untrusted", "TCP certificate verification failed.", "Verify the relay certificate, hostname and --ca-cert."))
+		case relay.transport == "tcp":
+			return append(checks, failed("tcp_unavailable", "The relay did not negotiate tunnl over TCP.", "Check the relay HTTPS listener, TLS passthrough and --tcp-port."))
+		}
+	}
+
 	var transport *quic.TransportError
 	var version *quic.VersionNegotiationError
 	switch {

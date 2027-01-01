@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/Hortlund/tunnl/internal/protocol"
 	quic "github.com/quic-go/quic-go"
 )
 
@@ -64,7 +65,7 @@ type testTunnelConnection struct {
 
 func (c testTunnelConnection) Context() context.Context { return c.ctx }
 
-func (c testTunnelConnection) OpenStreamSync(ctx context.Context) (*quic.Stream, error) {
+func (c testTunnelConnection) OpenStreamSync(ctx context.Context) (protocol.Stream, error) {
 	return c.open(ctx)
 }
 

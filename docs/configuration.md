@@ -29,6 +29,10 @@ The table covers environment variables for the client and relay. For the setting
 | `TUNNL_ADMIN_ADDR` | empty | Optional private admin UI/API listener |
 | `TUNNL_ADMIN_PUBLIC` | `false` | Serve the admin UI/API over HTTPS at `admin.<base-domain>` |
 | `TUNNL_ADMIN_TOKEN` | required with admin | Admin UI/API authentication token of at least 32 characters |
+| `TUNNL_ADMIN_USERS` | empty | Additional [operator roles](management.md#operator-roles-and-offboarding) and credentials |
+| `TUNNL_AUDIT_DAYS` | 90 | Audit event retention in days, 1–3650, capped at 10,000 events |
+| `TUNNL_CHECK_UPDATES` | `false` | Check GitHub for a newer relay release at startup and hourly on versioned builds. Updates remain manual. |
+| `TUNNL_TRANSPORT` | `auto` | Client transport, one of auto, quic or tcp |
 | `TUNNL_ADMIN_ALLOW_REMOTE` | `false` | Permit an explicitly protected non-loopback admin bind |
 | `TUNNL_ADMIN_TRUSTED_PROXIES` | empty | Proxy IP addresses or CIDRs trusted to forward the admin client IP |
 | `TUNNL_ADMIN_URL` | `http://127.0.0.1:9090` | Admin API URL used by `tunnld admin` commands |
@@ -47,6 +51,8 @@ See the [hosting guide](hosting.md) for provider setup and operational limits.
 | `TUNNL_ALLOWED_EMAILS` | empty | Required comma-separated verified addresses for private mode only |
 | `TUNNL_ACCOUNT_LIMIT` | 5 | Per-account maximum for each of simultaneous tunnels and reserved names, 1–100 |
 | `TUNNL_ACCOUNT_RPS` | 25 | Requests/s per account with one second of burst, 1–10000. At most 64 concurrent requests including WebSockets. |
+| `TUNNL_CUSTOM_DOMAINS` | `false` | Enable [verified external hostnames](management.md#bring-a-hostname) with ACME and public TCP 443 |
+| `TUNNL_ACCOUNT_MONTHLY_BYTES` | 0 | Outbound bytes per UTC calendar month, 0 for unlimited, maximum 10¹⁵ |
 | `TUNNL_ACCOUNT_EGRESS_MIB` | 8 | Response payload MiB/s per account across HTTP and WebSockets with one second of burst, 1–1024. Zero selects the default. |
 
 These limits apply to portal credentials. Egress pacing excludes headers, uploads and protocol overhead. It is not a monthly spending cap. Generate separate high-entropy credentials for trusted operators. Classic reservations use token hashes. Portal reservations use stable account IDs.

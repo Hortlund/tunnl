@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"html/template"
 	"net/http"
 	"time"
 
@@ -12,10 +13,12 @@ import (
 
 // Limits apply to the entire account across all its sessions.
 type Limits struct {
+	MonthlyBytes          int64
 	Limit, RPS, EgressMiB int
 }
 
 type Tier struct {
+	CustomDomains bool
 	Limits
 	Name       string
 	ValidUntil int64 // Zero means no expiry.
@@ -30,13 +33,24 @@ type Plans interface {
 }
 
 type BillingHost struct {
-	Store     *store.Store
-	Origin    string
-	ApplyPlan func(context.Context, store.Account, string, store.Entitlement) error
-	Failure   func(string)
+	CustomDomains bool
+	Maximum       Limits
+	Relay         string
+	Store         *store.Store
+	Origin        string
+	ApplyPlan     func(context.Context, store.Account, string, store.Entitlement) error
+	Failure       func(string)
 }
 
 type Billing struct {
+	// Public handlers are GET-only and share the portal rate limit and headers.
+	Public        map[string]http.HandlerFunc
+	TemplateFuncs template.FuncMap
+	Admin         http.Handler
+	Submit        func(context.Context, store.Account, string) error
+	// Acquire Lock before deleting an account, then reload before calling Delete.
+	Lock                                func(context.Context, string) (func(), error)
+	Delete                              func(context.Context, store.Account) error
 	Templates, FormOrigins, WebhookPath string
 	Webhook                             http.HandlerFunc
 	Action                              func(context.Context, string, string) (string, error)
@@ -46,12 +60,12 @@ type Billing struct {
 var ErrBillingEmail = errors.New("billing provider rejected the customer email")
 
 func (p PortalConfig) limits() Limits {
-	return Limits{Limit: p.Limit, RPS: p.RPS, EgressMiB: p.egress()}
+	return Limits{MonthlyBytes: p.MonthlyBytes, Limit: p.Limit, RPS: p.RPS, EgressMiB: p.egress()}
 }
 
 func (p PortalConfig) tier(a store.Account) Tier {
 	if p.Plans == nil {
-		return Tier{Limits: p.limits()}
+		return Tier{Limits: p.limits(), CustomDomains: true}
 	}
 	return p.Plans.Tier(a, p.limits(), time.Now())
 }
@@ -63,7 +77,12 @@ func (p *portal) applyPlan(ctx context.Context, a store.Account, plan string, gr
 		return err
 	}
 	a.Plan, a.Entitlement = plan, grant
-	p.syncUsage(a.Owner(), p.cfg.tier(a))
+	tier, err := p.resolveTier(ctx, a)
+	if err != nil {
+		p.s.registry.disconnectAccount(a.Owner())
+		return err
+	}
+	p.syncUsage(a.Owner(), tier)
 	return nil
 }
 
@@ -84,6 +103,7 @@ func (p *portal) syncUsage(owner string, tier Tier) {
 		u.limiter.SetBurst(tier.RPS)
 		u.egress.SetLimit(rate.Limit(tier.EgressMiB << 20))
 		u.egress.SetBurst(tier.EgressMiB << 20)
+		u.monthly.Store(tier.MonthlyBytes)
 		u.limits = tier.Limits
 	}
 	u.validUntil = tier.ValidUntil
