@@ -272,7 +272,21 @@
             <p id="tokens-empty" class="empty">Loading tokens…</p>
           </div>
           <p id="tokens-error" class="notice notice-error" role="status" hidden></p>
-          <p class="table-note">Revoking a token disconnects its active tunnels.</p>
+          <p class="table-note">Rotating a token disconnects its clients and preserves reserved names.</p>
+        </section>
+        <section class="card table-card" id="account-panel" hidden>
+          <div class="card-heading"><h2>Portal accounts</h2><button class="button button-outline" id="more-accounts">Next 100</button></div>
+          <div class="table-wrap">
+            <table><thead><tr><th>Email</th><th>Account ID</th><th>Access</th><th>Actions</th></tr></thead><tbody id="account-rows"></tbody></table>
+          </div>
+          <p class="table-note">Suspension disconnects all tunnels and preserves reserved names.</p>
+        </section>
+        <section class="card table-card">
+          <div class="card-heading"><h2>Access history</h2><button class="button button-outline" id="load-audit">Refresh history</button></div>
+          <div class="table-wrap">
+            <table><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th></tr></thead><tbody id="audit-rows"></tbody></table>
+          </div>
+          <p class="table-note">Latest 100 events. The relay retains up to 10,000.</p>
         </section>
       </section>
 
@@ -287,7 +301,7 @@
                 <select id="dns-provider" disabled><option value="manual">Manual wildcard</option><option value="cloudflare">Cloudflare</option></select>
                 <label for="dns-zone">Zone</label><input id="dns-zone" placeholder="example.com" autocomplete="off" disabled>
                 <label for="dns-target">Server IPv4 or IPv6</label><input id="dns-target" placeholder="203.0.113.10" autocomplete="off" disabled>
-                <p id="dns-manual-help" class="notice form-notice" hidden>Point <code id="dns-wildcard-name">*.&lt;base-domain&gt;</code> and <code id="dns-relay-name">relay.&lt;base-domain&gt;</code> to the server IP with A or AAAA records. Keep the relay record DNS-only so clients can connect over QUIC.</p>
+                <p id="dns-manual-help" class="notice form-notice" hidden>Point <code id="dns-wildcard-name">*.&lt;base-domain&gt;</code> to the server IP. Add DNS-only A or AAAA records for <code id="dns-relay-name">relay.&lt;base-domain&gt;</code> pointing to the same IP.</p>
                 <p id="dns-credential" class="notice form-notice" aria-live="polite">Loading saved settings…</p>
                 <div class="form-actions"><button type="submit" class="button button-primary" disabled>Save</button><button id="dns-preview" class="button button-outline" type="button" disabled>Preview records</button><button id="dns-reconcile" class="button button-outline" type="button" disabled>Apply records</button><button id="dns-reload" class="button button-outline" type="button" hidden>Discard edits and reload</button></div>
               </form>
@@ -321,6 +335,15 @@
     </main>
   </div>
 
+  <dialog id="requests-dialog" aria-labelledby="requests-title">
+    <form method="dialog" class="dialog-content">
+      <h2 id="requests-title">Recent requests</h2>
+      <p class="muted">Last 50 completions on this connection, from 2,048 across the relay. Cleared on restart.</p>
+      <p id="request-owner"></p>
+      <div id="requests-list" class="mono"></div>
+      <div class="dialog-actions"><button class="button button-primary">Close</button></div>
+    </form>
+  </dialog>
   <dialog id="secret-dialog" aria-labelledby="secret-title">
     <form method="dialog" class="dialog-content">
       <div class="card-heading"><h2 id="secret-title">Client token created</h2><button class="button button-icon" value="close" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>

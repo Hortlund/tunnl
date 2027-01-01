@@ -175,3 +175,52 @@ func TestWebSocketUnblocksStalledReceiver(t *testing.T) {
 		})
 	}
 }
+
+type throttledSocket struct {
+	net.Conn
+	start time.Time
+	delay time.Duration
+}
+
+func (s throttledSocket) PacingTime() time.Duration {
+	return min(time.Since(s.start), s.delay)
+}
+
+func (s throttledSocket) Write(data []byte) (int, error) {
+	time.Sleep(time.Until(s.start.Add(s.delay)))
+	return s.Conn.Write(data)
+}
+
+func TestWebSocketDrainExcludesPacing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		conn, peer := net.Pipe()
+		defer peer.Close()
+		socket, app := net.Pipe()
+		defer app.Close()
+		stream := &testWebSocketStream{Conn: conn, ctx: ctx, stopSending: stop}
+		start := time.Now()
+		const delay = 8 * time.Second
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			BridgeWebSocket(t.Context(), stream, stream, throttledSocket{socket, start, delay})
+		}()
+		const frames = "\x81\x03bye\x88\x02\x03\xe8"
+		if _, err := peer.Write([]byte(frames)); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		stream.finalSize(int64(len(frames)))
+		peer.Close()
+		got, err := io.ReadAll(app)
+		if err != nil || string(got) != frames {
+			t.Fatalf("truncated paced frames: %x %v", got, err)
+		}
+		<-done
+		if elapsed := time.Since(start); elapsed != delay+webSocketDrainTimeout {
+			t.Fatalf("unexpected drain duration: %v", elapsed)
+		}
+	})
+}

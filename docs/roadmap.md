@@ -6,21 +6,20 @@ Test [WebSocket forwarding](client.md#websocket-previews) from a second device t
 
 The [integration suite](../integration/websocket_test.go) covers local forwarding. Use the [release checklist](releases.md#before-publishing-stable) for published builds and upgrade testing.
 
-## 2. Explain individual requests
+## 2. Verify account signup on staging
 
-**Give each active tunnel a details view** in the [admin panel and CLI](admin.md). Show recent requests, last activity, latency and the difference between an upstream HTTP error, a client that cannot reach its app, and a relay stream failure. Start with the existing [response-source signal](../internal/protocol/protocol.go). Label unknown outcomes for older clients.
+Use the [hosting checklist](hosting.md#before-opening-registration) with the actual OIDC provider. Verify account isolation, quotas, suspension, credential rotation and an isolated restore. Measure single-node capacity and bandwidth use. Rehearse abuse reports, takedowns, data removal and support.
 
-Keep a bounded in-memory history with a global memory cap. Store method, status, duration, byte counts and outcome only. Exclude bodies, paths, query strings, headers and credentials. Show how long the history lasts. Add optional, low-cardinality Prometheus counters for operators who already run monitoring.
+Keep tunnel and management features in this public project. Separate hosting integrations can set operator-defined limits through the same account interfaces.
 
-**Ship when** two simultaneous previews can be diagnosed independently. In a scripted test, one app returns 502, another is stopped, and a visitor cancels an upload. The operator can distinguish the three outcomes without inspecting payloads. Test memory use during rapid tunnel churn.
+## 3. Extend operator controls
 
-## 3. Make team access manageable
+The [panel and CLI](admin.md#diagnose-and-manage-access) now expose bounded request history, managed token rotation, account suspension, recent access events and authenticated Prometheus metrics.
 
-**Start with token rotation.** Show the affected active tunnels and reservations before revocation. Give managed credentials a stable owner identifier and rotate secrets without releasing names. Plan a reversible migration for existing token hashes and an explicit policy for bootstrap tokens. Keep a minimal operator audit trail without storing secrets.
-
-Next, pilot opt-in visitor access controls for previews, token expiry, per-token tunnel limits and request limits. Treat webhook endpoints separately so a browser sign-in page cannot silently break deliveries. Keep deployments limited to trusted operators and clients until the [security requirements](../SECURITY.md) for broader use are met.
-
-**Ship when** a rotated token can reclaim its original names, the old token cannot reconnect, and another owner cannot claim those names during the change. Verify existing deployments retain their behavior after upgrading.
+- Publish example alert rules for quota rejections and resource pressure.
+- Add expiry and individual limits to classic managed credentials. Support multiple independently revocable devices per portal account.
+- Pilot opt-in visitor authentication on named previews. Keep webhook behavior explicit. Test HTTP, uploads, browser WebSockets and non-browser callers.
+- Automate customer offboarding, audit export and retention policies. Protect abandoned names from accidental reassignment.
 
 ## Onboarding follow-up
 

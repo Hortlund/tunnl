@@ -20,4 +20,4 @@ Please report vulnerabilities privately through GitHub's security advisory inter
 - Back up the SQLite database and its associated WAL state using a SQLite-aware snapshot procedure.
 - Apply request limits and upstream abuse protection before operating a public anonymous service.
 
-Bootstrap and admin-managed client tokens are appropriate for a small trusted deployment. A public multi-tenant deployment still needs user-facing account management, rate limiting, quotas, persistent audit tooling, and abuse response controls before accepting untrusted users.
+Bootstrap and admin-managed credentials bypass customer limits. Keep them restricted to trusted users. The [optional account portal](docs/hosting.md) adds verified identities, quotas, operator suspension and a bounded audit log. Tunnels remain publicly reachable. Review the [launch checklist](docs/hosting.md#before-opening-registration) and test isolation and abuse response before opening registration to untrusted users.

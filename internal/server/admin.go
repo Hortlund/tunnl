@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -20,6 +21,22 @@ import (
 	"github.com/Hortlund/tunnl/internal/store"
 	"github.com/Hortlund/tunnl/internal/version"
 )
+
+func (s *Server) Counters() admin.Counters {
+	return s.metrics.counters(s.registry.count())
+}
+
+func (m *metrics) counters(active int) admin.Counters {
+	return admin.Counters{
+		ActiveTunnels:    active,
+		TotalConnections: m.totalConnections.Load(),
+		TotalRequests:    m.totalRequests.Load(),
+		FailedRequests:   m.failedRequests.Load(),
+		ResponseBytes:    m.responseBytes.Load(),
+		BillingFailures:  m.billingFailures.Load(),
+		LimitedRequests:  m.limitedRequests.Load(),
+	}
+}
 
 func (s *Server) Status(ctx context.Context) (admin.Status, error) {
 	reservations, err := s.store.CountReservations(ctx)
@@ -48,22 +65,21 @@ func (s *Server) Status(ctx context.Context) (admin.Status, error) {
 		tunnels = append(tunnels, admin.Tunnel{
 			Domain: value.domain, URL: s.publicURL(value.domain),
 			Remote: value.remote, ConnectedAt: value.connectedAt,
+			AccountID: accountID(value.owner),
 		})
 	}
 	return admin.Status{
-		Version:          version.Version,
-		StartedAt:        s.metrics.startedAt,
-		UptimeSeconds:    int64(time.Since(s.metrics.startedAt).Seconds()),
-		BaseDomain:       s.config.BaseDomain,
-		PublicPort:       s.config.PublicPort,
-		ActiveTunnels:    len(sessions),
-		Reservations:     reservations,
-		ManagedTokens:    managedTokens,
-		BootstrapTokens:  len(s.config.AuthTokens),
-		TotalConnections: s.metrics.totalConnections.Load(),
-		TotalRequests:    s.metrics.totalRequests.Load(),
-		FailedRequests:   s.metrics.failedRequests.Load(),
-		ResponseBytes:    s.metrics.responseBytes.Load(),
+		Version:         version.Version,
+		StartedAt:       s.metrics.startedAt,
+		UptimeSeconds:   int64(time.Since(s.metrics.startedAt).Seconds()),
+		BaseDomain:      s.config.BaseDomain,
+		PublicPort:      s.config.PublicPort,
+		PublicQUIC:      s.publicQUIC(),
+		DNSOnlyHosts:    s.directDNSHosts(),
+		Counters:        s.metrics.counters(len(sessions)),
+		Reservations:    reservations,
+		ManagedTokens:   managedTokens,
+		BootstrapTokens: len(s.config.AuthTokens),
 		System: admin.SystemStatus{
 			CPUPercent: latest.CPUPercent, HeapBytes: runtimeValue.heapBytes, RuntimeBytes: runtimeValue.systemBytes,
 			Goroutines: runtimeValue.goroutines, GCCycles: runtimeValue.gcCycles,
@@ -97,7 +113,7 @@ func (s *Server) Tokens(ctx context.Context) ([]admin.Token, error) {
 	}
 	result := make([]admin.Token, 0, len(values))
 	for _, value := range values {
-		result = append(result, admin.Token{ID: value.ID, Label: value.Label, Prefix: value.Prefix, CreatedAt: value.CreatedAt, LastUsedAt: value.LastUsedAt})
+		result = append(result, admin.Token{ID: value.ID, Revision: credentialRevision(value.Hash), Label: value.Label, Prefix: value.Prefix, CreatedAt: value.CreatedAt, LastUsedAt: value.LastUsedAt})
 	}
 	return result, nil
 }
@@ -107,25 +123,29 @@ func (s *Server) CreateToken(ctx context.Context, label string) (admin.CreatedTo
 	if label == "" || len(label) > 80 || strings.IndexFunc(label, unicode.IsControl) >= 0 {
 		return admin.CreatedToken{}, errors.New("token label must contain 1 to 80 printable characters")
 	}
-	random := make([]byte, 32)
-	if _, err := rand.Read(random); err != nil {
-		return admin.CreatedToken{}, err
-	}
-	secret := "tnl_" + base64.RawURLEncoding.EncodeToString(random)
+	secret := "tnl_" + base64.RawURLEncoding.EncodeToString(randBytes())
 	idBytes := make([]byte, 12)
 	if _, err := rand.Read(idBytes); err != nil {
 		return admin.CreatedToken{}, err
 	}
 	id := hex.EncodeToString(idBytes)
 	prefix := secret[:12]
-	if err := s.store.CreateClientToken(ctx, id, label, hashToken(secret), prefix); err != nil {
+	hash := hashToken(secret)
+	if err := s.store.CreateClientToken(ctx, id, label, hash, prefix); err != nil {
 		return admin.CreatedToken{}, err
 	}
 	now := time.Now().UTC()
-	return admin.CreatedToken{Token: admin.Token{ID: id, Label: label, Prefix: prefix, CreatedAt: now}, Secret: secret}, nil
+	return admin.CreatedToken{Token: admin.Token{ID: id, Revision: credentialRevision(hash), Label: label, Prefix: prefix, CreatedAt: now}, Secret: secret}, nil
 }
 
-func (s *Server) RevokeToken(ctx context.Context, id string) error {
+func managedTokenError(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return admin.ErrTokenNotFound
+	}
+	return err
+}
+
+func (s *Server) RevokeToken(ctx context.Context, id, revision string) error {
 	if id == "" {
 		return errors.New("token ID is required")
 	}
@@ -133,14 +153,17 @@ func (s *Server) RevokeToken(ctx context.Context, id string) error {
 	defer s.tokenMu.Unlock()
 	tokenHash, err := s.store.ClientTokenHash(ctx, id)
 	if err != nil {
-		return errors.New("token was not found")
+		return managedTokenError(err)
+	}
+	if revision != credentialRevision(tokenHash) {
+		return admin.ErrStaleToken
 	}
 	deleted, err := s.store.DeleteClientToken(ctx, id)
 	if err != nil {
 		return err
 	}
 	if !deleted {
-		return errors.New("token was not found")
+		return admin.ErrTokenNotFound
 	}
 	disconnected := s.registry.disconnectToken(tokenHash)
 	s.logger.Info("client token revoked", "token_id", id, "disconnected_tunnels", disconnected)
@@ -155,12 +178,12 @@ func (s *Server) Reservations(ctx context.Context, prefix string) ([]admin.Reser
 	}
 	result := make([]admin.Reservation, 0, len(values))
 	for _, value := range values {
-		result = append(result, admin.Reservation{Domain: value.Domain, LastSeen: value.LastSeen, Connected: s.registry.connected(value.Domain)})
+		result = append(result, admin.Reservation{Domain: value.Domain, Revision: value.Revision, LastSeen: value.LastSeen, Connected: s.registry.connected(value.Domain)})
 	}
 	return result, nil
 }
 
-func (s *Server) ReleaseReservation(ctx context.Context, domain string) error {
+func (s *Server) ReleaseReservation(ctx context.Context, domain, revision string) error {
 	domain, err := names.Normalize(domain)
 	if err != nil {
 		return err
@@ -170,16 +193,25 @@ func (s *Server) ReleaseReservation(ctx context.Context, domain string) error {
 	if s.registry.connected(domain) {
 		return errors.New("disconnect the tunnel before releasing its reservation")
 	}
-	released, err := s.store.ReleaseReservation(ctx, domain)
+	released, err := s.store.ReleaseReservation(ctx, domain, revision)
 	if err != nil {
 		s.logger.Error("release domain reservation", "error", err)
 		return errors.New("could not release the reservation")
 	}
 	if !released {
-		return errors.New("reservation was not found")
+		return errors.New("reservation changed or was released, refresh the list and review it again")
 	}
 	s.logger.Info("domain reservation released", "domain", domain)
 	return nil
+}
+
+func (s *Server) directDNSHosts() []string {
+	hosts := []string{s.config.quicHost()}
+	portal := "www." + s.config.BaseDomain
+	if s.config.Portal.Mode != "" && hosts[0] != portal {
+		hosts = append(hosts, portal)
+	}
+	return hosts
 }
 
 func (s *Server) DNS(ctx context.Context) (admin.DNSConfig, error) {
@@ -203,7 +235,7 @@ func (s *Server) SetDNS(ctx context.Context, config admin.DNSConfig) (admin.DNSC
 	case "manual":
 	case "cloudflare":
 		baseDomain := strings.TrimSuffix(strings.ToLower(s.config.BaseDomain), ".")
-		if config.Zone == "" || (baseDomain != config.Zone && !strings.HasSuffix(baseDomain, "."+config.Zone)) {
+		if !dnsprovider.InZone(baseDomain, config.Zone) {
 			return admin.DNSConfig{}, errors.New("DNS zone must contain the configured base domain")
 		}
 		if net.ParseIP(config.Target) == nil {
@@ -245,14 +277,18 @@ func (s *Server) ReconcileDNS(ctx context.Context, revision string) (admin.Opera
 	if config.Provider != "cloudflare" {
 		return admin.OperationResult{}, errors.New("Cloudflare must be selected before reconciling DNS")
 	}
-	cloudflare := dnsprovider.NewCloudflare(s.config.CloudflareAPIToken)
+	cloudflare := dnsprovider.NewCloudflare(s.config.CloudflareAPIToken, s.directDNSHosts())
 	if err := cloudflare.Reconcile(ctx, config.Zone, s.config.BaseDomain, config.Target, recordsRevision); errors.Is(err, dnsprovider.ErrStalePlan) {
 		return admin.OperationResult{}, admin.ErrStaleDNSPlan
 	} else if err != nil {
 		return admin.OperationResult{}, fmt.Errorf("reconcile Cloudflare DNS: %w", err)
 	}
 	s.logger.Info("Cloudflare DNS reconciled", "zone", config.Zone, "target", config.Target)
-	return admin.OperationResult{Message: "Cloudflare DNS records reconciled"}, nil
+	message := "Cloudflare DNS records reconciled"
+	if host := s.config.quicHost(); !dnsprovider.InZone(host, config.Zone) {
+		message += ". Set " + host + " to " + config.Target + " manually in its own zone (DNS only)."
+	}
+	return admin.OperationResult{Message: message}, nil
 }
 
 func (s *Server) PlanDNS(ctx context.Context) (admin.DNSPlan, error) {
@@ -265,7 +301,7 @@ func (s *Server) PlanDNS(ctx context.Context) (admin.DNSPlan, error) {
 	if config.Provider != "cloudflare" {
 		return admin.DNSPlan{}, errors.New("select and save Cloudflare before previewing DNS changes")
 	}
-	plan, err := dnsprovider.NewCloudflare(s.config.CloudflareAPIToken).Plan(ctx, config.Zone, s.config.BaseDomain, config.Target)
+	plan, err := dnsprovider.NewCloudflare(s.config.CloudflareAPIToken, s.directDNSHosts()).Plan(ctx, config.Zone, s.config.BaseDomain, config.Target)
 	if err != nil {
 		return admin.DNSPlan{}, err
 	}
@@ -274,4 +310,64 @@ func (s *Server) PlanDNS(ctx context.Context) (admin.DNSPlan, error) {
 		result = append(result, admin.DNSChange{Name: change.Name, Type: change.Type, Target: change.Target, Proxied: change.Proxied, Action: change.Action})
 	}
 	return admin.DNSPlan{Revision: config.Revision + "." + plan.Revision, ConfigRevision: config.Revision, Changes: result}, nil
+}
+
+// Never expose the stored authentication hash in a preview.
+func credentialRevision(hash string) string { return hashToken("managed-revision:" + hash) }
+
+func (s *Server) Impact(ctx context.Context, id string) (admin.Impact, error) {
+	s.tokenMu.Lock()
+	defer s.tokenMu.Unlock()
+	var impact admin.Impact
+	hash, err := s.store.ClientTokenHash(ctx, id)
+	if err != nil {
+		return impact, managedTokenError(err)
+	}
+	impact.Revision = credentialRevision(hash)
+	for _, session := range s.registry.snapshot() {
+		if session.tokenHash == hash {
+			impact.Active = append(impact.Active, session.domain)
+		}
+	}
+	impact.Reserved, err = s.store.OwnedDomains(ctx, hash)
+	return impact, err
+}
+
+func (s *Server) RotateToken(ctx context.Context, id, revision string) (admin.CreatedToken, error) {
+	s.tokenMu.Lock()
+	defer s.tokenMu.Unlock()
+	hash, err := s.store.ClientTokenHash(ctx, id)
+	if err != nil {
+		return admin.CreatedToken{}, managedTokenError(err)
+	}
+	if revision != credentialRevision(hash) {
+		return admin.CreatedToken{}, admin.ErrStaleToken
+	}
+	for _, bootstrap := range s.config.AuthTokens {
+		if hashToken(bootstrap) == hash {
+			return admin.CreatedToken{}, admin.ErrBootstrapConflict
+		}
+	}
+	secret := "tnl_" + base64.RawURLEncoding.EncodeToString(randBytes())
+	newHash := hashToken(secret)
+	rotated, err := s.store.Rotate(ctx, id, hash, newHash, secret[:12])
+	if err != nil {
+		return admin.CreatedToken{}, managedTokenError(err)
+	}
+	s.registry.disconnectToken(hash)
+	return admin.CreatedToken{Token: admin.Token{ID: rotated.ID, Revision: credentialRevision(newHash), Label: rotated.Label, Prefix: rotated.Prefix, CreatedAt: rotated.CreatedAt}, Secret: secret}, nil
+}
+
+func randBytes() []byte {
+	data := make([]byte, 32)
+	rand.Read(data)
+	return data
+}
+
+func accountID(owner string) string {
+	id, ok := strings.CutPrefix(owner, "account:")
+	if !ok {
+		return ""
+	}
+	return id
 }

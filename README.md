@@ -9,6 +9,8 @@ Run the relay, `tunnld`, on a server with a domain you control. Run the `tunnl` 
 - **Save a project profile** to start its frontend, API, or other tunnels together.
 - **Give each developer a client token** and manage tokens and reserved names in the optional admin panel.
 
+[Enable the account portal](docs/hosting.md) for team access or open registration with verified email. Self-hosting includes the full relay, WebSocket support, name reservations, token management, quotas and operator dashboard. You choose the limits. The default installation works without a sign-in provider.
+
 ## Get started
 
 Run `tunnl --version` first. Diagnostics require v0.3.0 or newer. On v0.1.0, unknown commands can make your saved app public. [Reinstall the client](docs/releases.md#upgrading-from-v010) before continuing on that version.
@@ -29,10 +31,11 @@ With the v0.3.0 development client, run [`tunnl doctor`](docs/client.md#check-a-
 | --- | --- |
 | [Client guide](docs/client.md) | Install the CLI, save project profiles, and choose temporary or reserved URLs |
 | [Server deployment](docs/production.md) | Docker Compose, DNS, TLS, updates, rollback, and backups |
+| [Account portal](docs/hosting.md) | Cloud VM setup, signup, account limits and launch checks |
 | [Admin panel and CLI](docs/admin.md) | Client tokens, reserved names, relay status, and Cloudflare DNS |
 | [Configuration reference](docs/configuration.md) | Environment variables and defaults |
 | [Development](docs/development.md) | Local setup and tests |
-| [Product roadmap](docs/roadmap.md) | WebSocket previews, request history and team access |
+| [Product roadmap](docs/roadmap.md) | Launch checks, operator tooling and team access |
 | [Architecture](docs/architecture/0001-foundation.md) | Protocol and deployment decisions |
 | [Release guide](docs/releases.md) | Build and publish versioned binaries and server images |
 | [Security](SECURITY.md) | Protect a deployment and report vulnerabilities |

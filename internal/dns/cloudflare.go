@@ -23,13 +23,18 @@ const managedComment = "Managed by tunnl"
 var ErrStalePlan = errors.New("Cloudflare records changed after the DNS preview")
 
 type Cloudflare struct {
-	token   string
-	baseURL string
-	client  *http.Client
+	directHosts []string
+	token       string
+	baseURL     string
+	client      *http.Client
 }
 
-func NewCloudflare(token string) *Cloudflare {
-	return &Cloudflare{token: token, baseURL: "https://api.cloudflare.com/client/v4", client: &http.Client{Timeout: 20 * time.Second}}
+func NewCloudflare(token string, directHosts []string) *Cloudflare {
+	return &Cloudflare{token: token, directHosts: directHosts, baseURL: "https://api.cloudflare.com/client/v4", client: &http.Client{Timeout: 20 * time.Second}}
+}
+
+func InZone(host, zone string) bool {
+	return zone != "" && (host == zone || strings.HasSuffix(host, "."+zone))
 }
 
 func (c *Cloudflare) Reconcile(ctx context.Context, zone, baseDomain, target, revision string) error {
@@ -42,7 +47,7 @@ func (c *Cloudflare) Reconcile(ctx context.Context, zone, baseDomain, target, re
 	}
 	path := "/zones/" + url.PathEscape(plan.zoneID) + "/dns_records"
 	for _, change := range plan.Changes {
-		if change.Action == "unchanged" {
+		if change.Action == "unchanged" || change.Action == "manual" {
 			continue
 		}
 		method, recordPath := http.MethodPost, path
@@ -79,7 +84,7 @@ func (c *Cloudflare) Plan(ctx context.Context, zone, baseDomain, target string) 
 	}
 	zone = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(zone)), ".")
 	baseDomain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(baseDomain)), ".")
-	if zone == "" || (baseDomain != zone && !strings.HasSuffix(baseDomain, "."+zone)) {
+	if !InZone(baseDomain, zone) {
 		return Plan{}, errors.New("DNS zone must contain the configured base domain")
 	}
 	ip := net.ParseIP(strings.TrimSpace(target))
@@ -99,10 +104,16 @@ func (c *Cloudflare) Plan(ctx context.Context, zone, baseDomain, target string) 
 	}
 	changes := []Change{
 		{Name: "*." + baseDomain, Type: recordType, Target: target, Proxied: true, Action: "create"},
-		{Name: "relay." + baseDomain, Type: recordType, Target: target, Action: "create"},
+	}
+	for _, host := range c.directHosts {
+		changes = append(changes, Change{Name: host, Type: recordType, Target: target, Action: "create"})
 	}
 	var records []dnsRecord
 	for index := range changes {
+		if !InZone(changes[index].Name, zone) {
+			changes[index].Action = "manual"
+			continue
+		}
 		current, err := c.planRecord(ctx, zoneID, &changes[index])
 		if err != nil {
 			return Plan{}, err
@@ -177,7 +188,7 @@ func (c *Cloudflare) planRecord(ctx context.Context, zoneID string, change *Chan
 		}
 		if existing.Type != change.Type {
 			if !change.Proxied && existing.Proxied && (existing.Type == "A" || existing.Type == "AAAA") {
-				return nil, fmt.Errorf("proxied %s record for %s prevents direct QUIC. Set that record to DNS only before reconciling", existing.Type, change.Name)
+				return nil, fmt.Errorf("proxied %s record for %s prevents direct access. Set that record to DNS only before reconciling", existing.Type, change.Name)
 			}
 			continue
 		}

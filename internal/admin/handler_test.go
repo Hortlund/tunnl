@@ -13,20 +13,21 @@ import (
 
 const testAdminToken = "this-is-a-long-test-admin-token-1234567890"
 
-type fakeBackend struct{}
+type fakeBackend struct{ Backend }
 
+func (fakeBackend) Counters() Counters                       { return Counters{TotalRequests: 42} }
 func (fakeBackend) Status(context.Context) (Status, error)   { return Status{Version: "0.1.0"}, nil }
 func (fakeBackend) Metrics(context.Context) (Metrics, error) { return Metrics{}, nil }
 func (fakeBackend) Tokens(context.Context) ([]Token, error)  { return []Token{}, nil }
 func (fakeBackend) CreateToken(_ context.Context, label string) (CreatedToken, error) {
 	return CreatedToken{Token: Token{ID: "one", Label: label}, Secret: "tnl_secret"}, nil
 }
-func (fakeBackend) RevokeToken(context.Context, string) error { return nil }
+func (fakeBackend) RevokeToken(context.Context, string, string) error { return nil }
 func (fakeBackend) Reservations(context.Context, string) ([]Reservation, error) {
 	return []Reservation{}, nil
 }
-func (fakeBackend) ReleaseReservation(context.Context, string) error { return nil }
-func (fakeBackend) PlanDNS(context.Context) (DNSPlan, error)         { return DNSPlan{}, nil }
+func (fakeBackend) ReleaseReservation(context.Context, string, string) error { return nil }
+func (fakeBackend) PlanDNS(context.Context) (DNSPlan, error)                 { return DNSPlan{}, nil }
 func (fakeBackend) DNS(context.Context) (DNSConfig, error) {
 	return DNSConfig{Provider: "manual"}, nil
 }
@@ -266,6 +267,58 @@ func TestHandlerAllowsSameOriginLoginOnPrivateHTTP(t *testing.T) {
 		routes.ServeHTTP(response, request)
 		if response.Code != test.want {
 			t.Errorf("login with Origin %q returned %d, want %d", test.origin, response.Code, test.want)
+		}
+	}
+}
+
+func TestPrometheusRequiresAdmin(t *testing.T) {
+	h, err := NewHandler(testAdminToken, fakeBackend{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := h.Routes()
+	for _, credential := range []string{"", "wrong", testAdminToken} {
+		r := httptest.NewRequest("GET", "/metrics", nil)
+		if credential != "" {
+			r.Header.Set("Authorization", "Bearer "+credential)
+		}
+		w := httptest.NewRecorder()
+		routes.ServeHTTP(w, r)
+		if credential == testAdminToken {
+			if w.Code != 200 || !strings.Contains(w.Body.String(), "tunnl_requests_total 42") || strings.Contains(w.Body.String(), testAdminToken) {
+				t.Fatal("invalid scrape")
+			}
+		} else if w.Code != http.StatusUnauthorized || w.Header().Get("Location") != "" {
+			t.Fatalf("unauthenticated scrape returned %d %v", w.Code, w.Header())
+		}
+	}
+}
+
+func (fakeBackend) Requests(_ context.Context, domain string, connected time.Time) ([]Request, error) {
+	if domain != "preview" || (!connected.IsZero() && !connected.Equal(time.Unix(1, 123))) {
+		return nil, ErrStaleTunnel
+	}
+	return []Request{{Status: 200}}, nil
+}
+
+func TestRequestsCanRequireCurrentConnection(t *testing.T) {
+	handler, err := NewHandler(testAdminToken, fakeBackend{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := handler.Routes()
+	for query, want := range map[string]int{
+		"": 200,
+		"?connected_at=1970-01-01T00:00:01.000000123Z": 200,
+		"?connected_at=1970-01-01T00:00:01.000000122Z": 409,
+		"?connected_at=invalid":                        400,
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/tunnels/preview/requests"+query, nil)
+		req.Header.Set("Authorization", "Bearer "+testAdminToken)
+		w := httptest.NewRecorder()
+		routes.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Errorf("%q: got %d want %d", query, w.Code, want)
 		}
 	}
 }

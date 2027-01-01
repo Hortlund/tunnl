@@ -34,10 +34,34 @@ In the v0.3.0 panel, choose **Set up a client** on an empty overview, or open **
 
 Run `tunnl --version` on the client first. Diagnostics require v0.3.0 or newer. On v0.1.0, unknown commands can start the saved tunnel and expose your app. [Reinstall the client](releases.md#upgrading-from-v010) before continuing on that version.
 
-1. Confirm the relay hostname, public UDP port and local app port. The panel suggests `relay.<base-domain>` and the public HTTPS port because Compose publishes QUIC on the same number. Edit the address if your UDP mapping differs.
+1. Confirm the relay hostname, public UDP port and local app port. The panel suggests the public QUIC endpoint configured on the relay. It defaults to `relay.<base-domain>` on the public HTTPS port. You can edit the suggestion before copying the command.
 2. Select **Copy command** and run it on the client. This saves the relay and app port as defaults. The copied command contains no token.
 3. Use an existing client token or enter a device label and select **Create token**. Paste the secret at the CLI prompt. Save it securely before closing the dialog.
 4. Start the app. Run [`tunnl doctor --domain=`](client.md#check-a-connection), then `tunnl http --domain=` to share a public temporary link even if a named domain was previously saved. Open the URL to confirm it works and check **Tunnels** for the active session. Disconnect to expire the link.
+
+## Diagnose and manage access
+
+Open **Tunnels → Requests** or run `tunnld admin requests my-demo`. The current connection shows its latest 50 completed requests from a global ring of 2,048. Restarts clear the ring. Results include completion time, method, status, duration, outbound body bytes and outcome. WebSockets appear after closing. The relay excludes paths, queries, bodies, headers and credentials.
+
+- `upstream` means the app returned a response, including a possible HTTP 502.
+- `client` means the client could not get a response from its local app.
+- `relay` means the relay rejected the request or the stream failed.
+- `canceled` indicates a visitor disconnect or a timed-out write to the visitor. If the visitor left before the relay attempted a response, the dashboard and CLI show a dash and JSON omits `status`. Otherwise the recorded status is the one the relay attempted to send. For example, a failed WebSocket handshake can show `101` with `canceled` if the visitor disconnected, or `relay` if the tunnel closed during the write.
+- `limited` indicates an account request or concurrency limit. Older clients without response metadata show `unknown`.
+
+In **Access**, review affected active tunnels and names before rotating or revoking a managed token. Rotation preserves the ID and transfers reservations atomically. Save the replacement immediately. Revocation keeps reservations offline until an operator releases them. Bootstrap tokens stay in configuration and have no managed ID. If rotation reports a duplicate bootstrap credential, remove the managed secret from the relay's bootstrap configuration, restart the relay and retry rotation.
+
+The token list and impact preview include a credential revision. If another operator rotates the selected token before the preview opens, the panel refreshes the list and asks you to review it again. If the revision changes after the preview opens, the relay rejects the action with HTTP 409. A missing or already revoked token returns HTTP 404 for preview, rotation and revocation. The panel refreshes the list in either case.
+
+For a scripted review, pass the returned value as `--revision REVISION` to the CLI. Omitting the flag makes the CLI fetch the current revision immediately before the operation. An explicitly blank revision stops the command before it contacts the relay. Before revoking a token, the CLI always checks the impact preview against any supplied revision. It stops if the revision changed or an older relay lacks preview support. Direct API callers must include the preview's `revision` query parameter on both operations.
+
+For [portal accounts](hosting.md), match the account ID under Requests with the account list. Suspending an account disconnects its tunnels. **Access history** shows the newest 100 of up to 10,000 persisted events across account logins, credential changes, releases and suspensions. Limit access to the panel and backups.
+
+## Prometheus
+
+The authenticated admin listener serves `GET /metrics` in Prometheus text format. Missing or invalid credentials return HTTP 401. Repeated failures can trigger HTTP 429. It includes active tunnels, connections, requests, relay failures, rate or concurrency rejections, response bytes and failed billing refreshes. Counters reset on restart. There are no tenant labels. Restrict scraping to a trusted collector because the admin bearer credential grants full control.
+
+If your build integrates a billing provider, alert on rising `tunnl_billing_refresh_failures_total` and check provider credentials and delivery logs. The counter includes failures during scheduled checks, webhook processing and customer requests through **Check status**.
 
 ## Admin CLI
 
@@ -51,14 +75,23 @@ tunnld admin metrics
 tunnld admin --json metrics
 tunnld admin tokens list
 tunnld admin tokens create --label andy-laptop
-tunnld admin tokens revoke --id TOKEN_ID
+tunnld admin tokens impact --id TOKEN_ID
+tunnld admin tokens rotate --id TOKEN_ID --revision REVISION
+tunnld admin tokens revoke --id TOKEN_ID --revision REVISION
+tunnld admin requests my-demo
+tunnld admin accounts list
+tunnld admin accounts suspend ACCOUNT_ID
+tunnld admin accounts resume ACCOUNT_ID
+tunnld admin audit
 tunnld admin reservations list --prefix demo
-tunnld admin reservations release demo
+tunnld admin reservations release --revision REVISION demo
 tunnld admin dns show
 tunnld admin dns set --provider manual
 ```
 
 Generated client secrets are displayed once and stored only as hashes. Revoking one immediately closes its active tunnels. Both admin tools can find reservations by prefix and release an offline name so another client can claim it. Manage bootstrap credentials supplied through `TUNNL_AUTH_TOKENS` in the server configuration.
+
+Use the revision from `reservations list` to release the specific reservation you reviewed. Without `--revision`, the CLI looks up the current claim immediately before release. The dashboard uses the revision shown in its loaded data. Reconnecting keeps that revision. Releasing and reclaiming a name creates a new one, even for the same owner. Direct API callers must include `?revision=REVISION` on `DELETE /api/v1/reservations/{domain}`. A missing or stale revision returns HTTP 409. Refresh the list and review the current claim before retrying.
 
 The admin listener rejects non-loopback binds by default. For remote operation, put it behind an SSH tunnel or a TLS-authenticated reverse proxy. Send admin credentials through HTTPS or an SSH tunnel when connecting remotely. `--admin-allow-remote` is available for explicitly protected networks and container port mappings.
 
@@ -83,4 +116,6 @@ tunnld admin dns plan
 tunnld admin dns reconcile --revision REVISION_FROM_PLAN
 ```
 
-The preview shows the desired wildcard and DNS-only relay records and detects conflicts before applying changes. Reconciliation checks both names again and requires a fresh preview if the settings or Cloudflare records change. It only updates records marked as managed by tunnl. The Cloudflare token stays in the server configuration.
+The preview shows a proxied wildcard, a DNS-only record for the configured QUIC host and, when accounts are enabled, a DNS-only record for `www.<base-domain>`. If the QUIC host is outside the selected zone, the preview marks it for manual setup. Create that record with its own DNS provider.
+
+Reconciliation rechecks every in-zone name for conflicts before writing. Changes to the hostnames, settings or Cloudflare records require a fresh preview. Only records marked as managed by tunnl can be updated. The Cloudflare token stays in the server configuration.

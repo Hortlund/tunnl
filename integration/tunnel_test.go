@@ -195,6 +195,32 @@ func TestHTTPForwardingAndStableReservation(t *testing.T) {
 		t.Fatalf("early upload response: status=%d body=%q", uploadResponse.StatusCode, uploadBody)
 	}
 	assertEarlyUploadRejection(t, httpAddr)
+	for deadline := time.Now().Add(2 * time.Second); ; {
+		rows, err := service.Requests(t.Context(), "stable-name", time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		streamCanceled := false
+		for _, row := range rows {
+			if row.Outcome == "canceled" && row.Status == http.StatusOK {
+				streamCanceled = true
+			}
+			if row.Status == 413 {
+				if row.Outcome != "upstream" {
+					t.Fatalf("early rejection misclassified: %+v", row)
+				}
+				count++
+			}
+		}
+		if count == 2 && streamCanceled {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("missing upload or canceled stream history: %+v", rows)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	assertOffline(t, httpAddr, "unassigned")
 	status, err := service.Status(t.Context())
 	if err != nil || status.FailedRequests != 0 {
@@ -364,6 +390,10 @@ func TestTunnelOriginResponseMetrics(t *testing.T) {
 			origins += sample.OriginResponses
 		}
 		if completed >= 2 {
+			requests, err := service.Requests(ctx, "response-source", time.Time{})
+			if err != nil || len(requests) != 2 || requests[0].Outcome != "client" || requests[1].Outcome != "upstream" || requests[0].Status != 502 || requests[1].Status != 502 {
+				t.Fatalf("request history = %+v, error %v", requests, err)
+			}
 			if completed != 2 || failures != 0 || origins != 1 {
 				t.Fatalf("telemetry reported %d completions, %d relay failures, %d app responses", completed, failures, origins)
 			}
@@ -499,10 +529,14 @@ func TestManagedTokenConnectsAndRevocationDisconnects(t *testing.T) {
 	if err != nil || len(reservations) != 1 || !reservations[0].Connected {
 		t.Fatalf("active reservations = %#v, error = %v", reservations, err)
 	}
-	if err := service.ReleaseReservation(context.Background(), "managed-token"); err == nil {
+	if err := service.ReleaseReservation(context.Background(), "managed-token", reservations[0].Revision); err == nil {
 		t.Fatal("active reservation was released")
 	}
-	if err := service.RevokeToken(context.Background(), created.ID); err != nil {
+	impact, err := service.Impact(context.Background(), created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.RevokeToken(context.Background(), created.ID, impact.Revision); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -514,7 +548,7 @@ func TestManagedTokenConnectsAndRevocationDisconnects(t *testing.T) {
 		t.Fatal("revocation did not disconnect client")
 	}
 	assertOffline(t, httpAddr, "managed-token")
-	if err := service.ReleaseReservation(context.Background(), "managed-token"); err != nil {
+	if err := service.ReleaseReservation(context.Background(), "managed-token", reservations[0].Revision); err != nil {
 		t.Fatal(err)
 	}
 	reservations, err = service.Reservations(context.Background(), "managed")
@@ -671,8 +705,44 @@ func assertLegacyHintIgnored(t *testing.T, service *server.Server, address, http
 		t.Fatal("relay enabled WebSockets for a legacy client")
 	}
 	assertUpgradeResponse(t, httpAddr, welcome.Domain, "/", http.StatusNotImplemented, "WebSockets require an updated tunnl client and relay\n")
+	assertUploadStreamFailure(t, ctx, service, connection, httpAddr, welcome.Domain)
 	if values, err := service.Reservations(ctx, legacyName); err != nil || len(values) != 0 {
 		t.Fatalf("legacy hint produced a durable reservation: %#v, %v", values, err)
+	}
+}
+
+func assertUploadStreamFailure(t *testing.T, ctx context.Context, service *server.Server, tunnel *quic.Conn, address, domain string) {
+	t.Helper()
+	visitor, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer visitor.Close()
+	deadline, _ := ctx.Deadline()
+	_ = visitor.SetDeadline(deadline)
+	// Force the relay to wait for more HTTP/1 upload data, then reset only
+	// the response stream. The visitor is still connected to receive the 502.
+	if _, err := fmt.Fprintf(visitor, "POST / HTTP/1.1\r\nHost: %s.tunnl.test\r\nContent-Length: 16777216\r\n\r\n%s", domain, strings.Repeat("x", 8192)); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := tunnel.AcceptStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = stream.SetReadDeadline(deadline)
+	if _, err := io.CopyN(io.Discard, stream, 4096); err != nil {
+		t.Fatal(err)
+	}
+	stream.CancelWrite(3)
+	defer stream.CancelRead(3)
+	resp, err := http.ReadResponse(bufio.NewReader(visitor), &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	rows, err := service.Requests(ctx, domain, time.Time{})
+	if err != nil || resp.StatusCode != 502 || len(rows) == 0 || rows[0].Status != 502 || rows[0].Outcome != "relay" {
+		t.Fatalf("stream failure during upload: HTTP %d, history %+v, error %v", resp.StatusCode, rows, err)
 	}
 }
 

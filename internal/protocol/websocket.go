@@ -82,11 +82,7 @@ func BridgeWebSocket(session context.Context, stream webSocketStream, fromStream
 	case <-session.Done():
 	case <-finished:
 	case <-draining.Done():
-		select {
-		case <-session.Done():
-		case <-finished:
-		case <-time.After(webSocketDrainTimeout):
-		}
+		waitForDrain(session, finished, socket)
 	}
 
 	// Interrupt blocked copies without resetting bytes already queued for QUIC.
@@ -95,4 +91,29 @@ func BridgeWebSocket(session context.Context, stream webSocketStream, fromStream
 	_ = socket.Close()
 	<-sent
 	<-finished
+}
+
+// Charge the drain budget for I/O and peer acknowledgement, excluding
+// deliberate throttling. A blocked socket write still times out normally.
+func waitForDrain(ctx context.Context, finished <-chan struct{}, socket io.Writer) {
+	paced, ok := socket.(interface{ PacingTime() time.Duration })
+	started := time.Now()
+	var baseline time.Duration
+	if ok {
+		baseline = paced.PacingTime()
+	}
+	remaining := webSocketDrainTimeout
+	for remaining > 0 {
+		select {
+		case <-ctx.Done():
+			return
+		case <-finished:
+			return
+		case <-time.After(remaining):
+			if !ok {
+				return
+			}
+			remaining = webSocketDrainTimeout + (paced.PacingTime() - baseline) - time.Since(started)
+		}
+	}
 }

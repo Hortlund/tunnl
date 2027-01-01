@@ -10,7 +10,9 @@ The table covers environment variables for the client and relay. For the setting
 | `TUNNL_HTTP_ADDR` | `:8080` | Public HTTP listener |
 | `TUNNL_HTTPS_ADDR` | `:8443` | Public HTTPS listener |
 | `TUNNL_QUIC_ADDR` | `:8443` | QUIC/UDP relay listener |
-| `TUNNL_PUBLIC_PORT` | `8443` | Port included in generated URLs |
+| `TUNNL_PUBLIC_PORT` | `8443` natively, `443` in Compose | Public HTTPS port included in generated URLs |
+| `TUNNL_PUBLIC_QUIC_HOST` | `relay.<base-domain>` | DNS hostname advertised for QUIC. The label immediately below the base domain is reserved from tunnel use, including for nested hosts. Automatic ACME requires one label under the base domain. A manual certificate must cover any explicit hostname. With accounts enabled, the relay also checks the default hostname when no override is set and always checks `www.<base-domain>`. |
+| `TUNNL_PUBLIC_QUIC_PORT` | Same as `TUNNL_PUBLIC_PORT` | Public UDP port advertised to clients. Leave empty to inherit the HTTPS port or set 1–65535. Compose forwards this port to UDP 8443 in the container. |
 | `TUNNL_TLS_CERT` | empty | TLS certificate path. Defaults to an ephemeral certificate in development. |
 | `TUNNL_TLS_KEY` | empty | TLS private key |
 | `TUNNL_REQUIRE_TLS` | `false` natively, `true` in Compose | Require ACME or a supplied TLS certificate and key |
@@ -32,6 +34,23 @@ The table covers environment variables for the client and relay. For the setting
 | `TUNNL_ADMIN_URL` | `http://127.0.0.1:9090` | Admin API URL used by `tunnld admin` commands |
 | `TUNNL_CLOUDFLARE_API_TOKEN` | empty | Scoped credential used for automatic ACME and optional DNS reconciliation |
 
-Generate separate high-entropy tokens for each person. A domain reservation belongs to the SHA-256 hash of the token that created it, so another client token cannot claim it.
+## Optional account portal
+
+See the [hosting guide](hosting.md) for provider setup and operational limits.
+
+| Environment variable | Default | Purpose |
+| --- | --- | --- |
+| `TUNNL_ACCOUNTS` | empty | Disable the portal, or set `private` or `open` |
+| `TUNNL_OIDC_ISSUER` | empty | HTTPS OpenID Connect issuer |
+| `TUNNL_OIDC_CLIENT_ID` | empty | Confidential client ID |
+| `TUNNL_OIDC_CLIENT_SECRET` | empty | Confidential client secret |
+| `TUNNL_ALLOWED_EMAILS` | empty | Required comma-separated verified addresses for private mode only |
+| `TUNNL_ACCOUNT_LIMIT` | 5 | Per-account maximum for each of simultaneous tunnels and reserved names, 1–100 |
+| `TUNNL_ACCOUNT_RPS` | 25 | Requests/s per account with one second of burst, 1–10000. At most 64 concurrent requests including WebSockets. |
+| `TUNNL_ACCOUNT_EGRESS_MIB` | 8 | Response payload MiB/s per account across HTTP and WebSockets with one second of burst, 1–1024. Zero selects the default. |
+
+These limits apply to portal credentials. Egress pacing excludes headers, uploads and protocol overhead. It is not a monthly spending cap. Generate separate high-entropy credentials for trusted operators. Classic reservations use token hashes. Portal reservations use stable account IDs.
+
+## Forwarding headers
 
 Enable `TUNNL_TRUST_PROXY_HEADERS` only when direct access to the origin is restricted to a trusted proxy. Enabling it on a publicly reachable origin allows callers to spoof forwarding metadata.

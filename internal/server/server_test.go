@@ -31,6 +31,54 @@ func TestPublicURL(t *testing.T) {
 	}
 }
 
+func TestPublicQUICDefaults(t *testing.T) {
+	for port, want := range map[int]string{0: "relay.example.test:443", 443: "relay.example.test:443", 18443: "relay.example.test:18443"} {
+		s := Server{config: Config{BaseDomain: "example.test", PublicPort: port}}
+		if got := s.publicQUIC(); got != want {
+			t.Errorf("public port %d: got %q, want %q", port, got, want)
+		}
+	}
+}
+
+func TestACMEPublicQUICHost(t *testing.T) {
+	for _, host := range []string{"", "EdGe.Example.Test.", "example.test", "a.b.example.test", "edge.other.test"} {
+		t.Run(host, func(t *testing.T) {
+			config := Config{HTTPAddr: ":8080", QUICAddr: ":8443", AuthTokens: []string{"test"},
+				Database: filepath.Join(t.TempDir(), "relay.db"), BaseDomain: "example.test", PublicQUICHost: host,
+				ACMEEnabled: true, ACMEEmail: "test@example.test", ACMEStorage: t.TempDir(), CloudflareAPIToken: "fixture"}
+			checkErr := CheckConfig(config)
+			s, err := New(config)
+			if s != nil {
+				defer s.Close()
+			}
+			for _, got := range []error{checkErr, err} {
+				if host == "" || host == "EdGe.Example.Test." {
+					if got != nil {
+						t.Fatal(got)
+					}
+				} else if got == nil || !strings.Contains(got.Error(), "outside the automatic ACME wildcard") {
+					t.Fatalf("expected wildcard coverage error, got %v", got)
+				}
+			}
+		})
+	}
+}
+
+func TestCountersWithoutDashboard(t *testing.T) {
+	s := Server{registry: newRegistry(), metrics: newMetrics()}
+	s.registry.register(&session{domain: "preview", conn: testTunnelConnection{ctx: t.Context()}})
+	s.metrics.totalConnections.Add(2)
+	s.metrics.totalRequests.Add(3)
+	s.metrics.failedRequests.Add(4)
+	s.metrics.responseBytes.Add(5)
+	s.metrics.billingFailures.Add(6)
+	s.metrics.limitedRequests.Add(7)
+	want := admin.Counters{ActiveTunnels: 1, TotalConnections: 2, TotalRequests: 3, FailedRequests: 4, ResponseBytes: 5, BillingFailures: 6, LimitedRequests: 7}
+	if got := s.Counters(); got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
 func TestConstantTimeEqual(t *testing.T) {
 	t.Parallel()
 	if !constantTimeEqual("correct horse", "correct horse") {
@@ -252,6 +300,8 @@ func TestServerRejectsInvalidListenerAddresses(t *testing.T) {
 		{"HTTP host with whitespace", func(config *Config) { config.HTTPAddr = "localhost :8080" }, "invalid HTTP listen host"},
 		{"HTTPS out-of-range port", func(config *Config) { config.HTTPSAddr = ":70000" }, "invalid HTTPS listen port"},
 		{"QUIC invalid port", func(config *Config) { config.QUICAddr = "[::1]:-1" }, "invalid QUIC listen port"},
+		{"public QUIC port", func(config *Config) { config.PublicQUICPort = 65536 }, "public QUIC port"},
+		{"public QUIC hostname", func(config *Config) { config.PublicQUICHost = "relay.test --insecure" }, "invalid public QUIC host"},
 		{"QUIC malformed IPv6 host", func(config *Config) { config.QUICAddr = "[2001:::1]:8443" }, "invalid QUIC listen host"},
 		{"admin missing port", func(config *Config) { config.AdminAddr = "localhost" }, "invalid admin listen address"},
 	} {
@@ -389,7 +439,11 @@ func TestManagedClientTokenAuthenticationAndRevocation(t *testing.T) {
 	if valid, err := service.authenticate(ctx, created.Secret); err != nil || !valid {
 		t.Fatal("managed client token was rejected")
 	}
-	if err := service.RevokeToken(ctx, created.ID); err != nil {
+	impact, err := service.Impact(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.RevokeToken(ctx, created.ID, impact.Revision); err != nil {
 		t.Fatal(err)
 	}
 	if valid, err := service.authenticate(ctx, created.Secret); err != nil || valid {
@@ -397,30 +451,51 @@ func TestManagedClientTokenAuthenticationAndRevocation(t *testing.T) {
 	}
 }
 
+type handshakeWriter struct {
+	*httptest.ResponseRecorder
+	conn net.Conn
+}
+
+func (w handshakeWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return w.conn, bufio.NewReadWriter(bufio.NewReader(w.conn), bufio.NewWriter(w.conn)), nil
+}
+
 func TestWebSocketHandshakeInterruptsStalledWrite(t *testing.T) {
-	for _, event := range []string{"session shutdown", "write timeout"} {
+	for _, event := range []string{"session shutdown", "write timeout", "visitor disconnect"} {
 		t.Run(event, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				conn, visitor := net.Pipe()
 				defer conn.Close()
 				defer visitor.Close()
-				session, cancel := context.WithCancel(t.Context())
+				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				result := make(chan error, 1)
+				s := Server{metrics: newMetrics()}
+				v := &session{conn: testTunnelConnection{ctx: ctx}}
+				result := admin.Request{Outcome: "relay"}
+				done := make(chan struct{})
 				start := time.Now()
 				go func() {
-					result <- writeWebSocketHandshake(session, conn, bufio.NewWriter(conn), make(http.Header))
+					defer close(done)
+					s.serveWebSocket(handshakeWriter{httptest.NewRecorder(), conn}, v, nil, nil, &result)
 				}()
 				synctest.Wait()
 				want := webSocketHandshakeTimeout
+				outcome, failures := "canceled", uint64(0)
 				if event == "session shutdown" {
 					cancel()
 					want = 0
+					outcome, failures = "relay", 1
+				} else if event == "visitor disconnect" {
+					visitor.Close()
+					want = 0
 				}
 				select {
-				case err := <-result:
-					if elapsed := time.Since(start); err == nil || elapsed != want {
-						t.Fatalf("handshake took %v, want %v with a write error, got %v", elapsed, want, err)
+				case <-done:
+					if elapsed := time.Since(start); elapsed != want {
+						t.Fatalf("handshake took %v, want %v", elapsed, want)
+					}
+					if result.Status != 101 || result.Outcome != outcome || s.metrics.failedRequests.Load() != failures || s.metrics.originResponses.Load() != 0 {
+						t.Fatalf("unexpected handshake result %+v, failures %d", result, s.metrics.failedRequests.Load())
 					}
 				case <-time.After(webSocketHandshakeTimeout + time.Second):
 					t.Fatal("handshake remained blocked")
