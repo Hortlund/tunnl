@@ -33,7 +33,7 @@ func TestTCPFallback(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cert, key := accountCertificate(t, "tunnl.test")
 	cfg := server.Config{BaseDomain: "tunnl.test", Database: filepath.Join(t.TempDir(), "relay.db"),
-		HTTPAddr: freeTCPAddr(t), HTTPSAddr: freeTCPAddr(t), QUICAddr: freeUDPAddr(t), TLSCert: cert, TLSKey: key,
+		HTTPAddr: loopback, HTTPSAddr: loopback, QUICAddr: loopback, TLSCert: cert, TLSKey: key,
 		AuthTokens: []string{"tcp-test"}, Logger: logger}
 	relay, err := server.New(cfg)
 	if err != nil {
@@ -43,7 +43,7 @@ func TestTCPFallback(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- relay.Run(ctx) }()
+	cfg.HTTPAddr, cfg.HTTPSAddr, cfg.QUICAddr = startRelay(t, ctx, relay, done)
 	defer func() {
 		cancel()
 		if err := <-done; err != nil {

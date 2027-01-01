@@ -286,6 +286,15 @@ func validateListeners(config Config) error {
 func (s *Server) Close() error { return s.store.Close() }
 
 func (s *Server) Run(ctx context.Context) error {
+	return s.RunWithListeners(ctx, nil)
+}
+
+// Addresses holds the actual local endpoints, including ephemeral ports.
+type Addresses struct{ HTTP, HTTPS, QUIC, Admin string }
+
+// RunWithListeners calls listening once all requested sockets have bound.
+// The callback must return promptly. Use the readiness probe for health.
+func (s *Server) RunWithListeners(ctx context.Context, listening func(Addresses)) error {
 	certificateSource, err := tlsutil.NewSource(ctx, tlsutil.Options{
 		CertPath:           s.config.TLSCert,
 		KeyPath:            s.config.TLSKey,
@@ -331,23 +340,30 @@ func (s *Server) Run(ctx context.Context) error {
 	defer listener.Close()
 
 	handler := s.routes()
+	bound := Addresses{QUIC: listener.Addr().String()}
 	var servers []*http.Server
+	var targets []*string
+	addServer := func(target *string, srv *http.Server) {
+		targets = append(targets, target)
+		servers = append(servers, srv)
+	}
 	if s.config.HTTPAddr != "" {
-		servers = append(servers, &http.Server{Addr: s.config.HTTPAddr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second})
+		addServer(&bound.HTTP, &http.Server{Addr: s.config.HTTPAddr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second})
 	}
 	if s.config.HTTPSAddr != "" {
-		servers = append(servers, &http.Server{Addr: s.config.HTTPSAddr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, TLSConfig: certificateSource.TLSConfig(tls.VersionTLS12)})
+		addServer(&bound.HTTPS, &http.Server{Addr: s.config.HTTPSAddr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, TLSConfig: certificateSource.TLSConfig(tls.VersionTLS12)})
 	}
 	if s.config.AdminAddr != "" {
-		servers = append(servers, &http.Server{Addr: s.config.AdminAddr, Handler: s.admin, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: adminReadTimeout, WriteTimeout: adminWriteTimeout, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10})
+		addServer(&bound.Admin, &http.Server{Addr: s.config.AdminAddr, Handler: s.admin, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: adminReadTimeout, WriteTimeout: adminWriteTimeout, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10})
 	}
 	listeners := make([]net.Listener, 0, len(servers))
-	for _, httpServer := range servers {
+	for i, httpServer := range servers {
 		tcpListener, err := net.Listen("tcp", httpServer.Addr)
 		if err != nil {
 			return fmt.Errorf("listen on %s: %w", httpServer.Addr, err)
 		}
 		defer tcpListener.Close()
+		*targets[i] = tcpListener.Addr().String()
 		listeners = append(listeners, tcpListener)
 	}
 
@@ -373,7 +389,10 @@ func (s *Server) Run(ctx context.Context) error {
 		}()
 	}
 
-	s.logger.Info("tunnl server started", "http", s.config.HTTPAddr, "https", s.config.HTTPSAddr, "quic", s.config.QUICAddr, "admin", s.config.AdminAddr, "base_domain", s.config.BaseDomain)
+	if listening != nil {
+		listening(bound)
+	}
+	s.logger.Info("tunnl server started", "http", bound.HTTP, "https", bound.HTTPS, "quic", bound.QUIC, "admin", bound.Admin, "base_domain", s.config.BaseDomain)
 	shutdown := func() {
 		stopAccepting()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

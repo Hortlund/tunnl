@@ -44,7 +44,7 @@ func newRelayFixture(t testing.TB, portal server.PortalConfig) *relayFixture {
 func relayWithCertificate(t testing.TB, portal server.PortalConfig, cert, key string) *relayFixture {
 	t.Helper()
 	cfg := server.Config{BaseDomain: "tunnl.test", Database: filepath.Join(t.TempDir(), "relay.db"),
-		HTTPAddr: freeTCPAddr(t), HTTPSAddr: freeTCPAddr(t), QUICAddr: freeUDPAddr(t), TLSCert: cert, TLSKey: key,
+		HTTPAddr: loopback, HTTPSAddr: loopback, QUICAddr: loopback, TLSCert: cert, TLSKey: key,
 		AdminAddr: "127.0.0.1:0", AdminToken: strings.Repeat("x", 32), Logger: slog.New(slog.DiscardHandler),
 		PublicPort: 443, Portal: portal}
 	if portal.Mode == "" {
@@ -76,7 +76,7 @@ func relayWithCertificate(t testing.TB, portal server.PortalConfig, cert, key st
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- s.Run(ctx) }()
+	cfg.HTTPAddr, cfg.HTTPSAddr, cfg.QUICAddr = startRelay(t, ctx, s, done)
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
