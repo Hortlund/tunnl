@@ -24,10 +24,13 @@ const {chromium} = require('playwright');
       if (width<760) {
         await page.getByRole('button',{name:'Menu'}).click();
         await page.getByRole('link',{name:'Troubleshooting',exact:true}).first().click();
-        assert.match(page.url(), /troubleshooting.html/);
+        // A click can commit navigation before the deferred search script runs.
+        await page.waitForURL(/troubleshooting\.html$/, {waitUntil:'load'});
       }
       await page.keyboard.press('/');
-      await page.keyboard.type('TUNNL_ACCOUNT_MONTHLY_BYTES');
+      const search = page.getByRole('searchbox', {name:'Search documentation'});
+      assert.ok(await search.evaluate(el => document.activeElement === el), 'Search shortcut did not focus the input');
+      await search.fill('TUNNL_ACCOUNT_MONTHLY_BYTES');
       const result = page.locator('#results a').filter({hasText:'Configuration'}).first();
       await result.waitFor({timeout:4000});
       if(process.env.SHOTS)await page.screenshot({path:join(process.env.SHOTS,'docs-'+width+'.png')});
