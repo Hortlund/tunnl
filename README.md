@@ -17,6 +17,8 @@ Run the relay, `tunnld`, on a server with a domain you control. Run the `tunnl` 
 
 Run `tunnl --version` first. Diagnostics require v0.3.0 or newer. On v0.1.0, unknown commands can make your saved app public. [Reinstall the client](docs/releases.md#upgrading-from-v010) before continuing on that version.
 
+With a build that lists `setup` in its help, run `tunnl setup` for interactive configuration, connectivity checks and an optional first share. The [account portal](docs/hosting.md#first-share) tracks your progress.
+
 Start your local app on port 3001. In the relay admin panel, open **Access** to create a client token. Replace `relay.example.com:443` with your relay address and enter the token at the prompt.
 
 ```bash

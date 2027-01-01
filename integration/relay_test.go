@@ -38,6 +38,11 @@ type relayFixture struct {
 func newRelayFixture(t testing.TB, portal server.PortalConfig) *relayFixture {
 	t.Helper()
 	cert, key := accountCertificate(t, "tunnl.test")
+	return relayWithCertificate(t, portal, cert, key)
+}
+
+func relayWithCertificate(t testing.TB, portal server.PortalConfig, cert, key string) *relayFixture {
+	t.Helper()
 	cfg := server.Config{BaseDomain: "tunnl.test", Database: filepath.Join(t.TempDir(), "relay.db"),
 		HTTPAddr: freeTCPAddr(t), HTTPSAddr: freeTCPAddr(t), QUICAddr: freeUDPAddr(t), TLSCert: cert, TLSKey: key,
 		AdminAddr: "127.0.0.1:0", AdminToken: strings.Repeat("x", 32), Logger: slog.New(slog.DiscardHandler),

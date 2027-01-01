@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 30
     env:
       GOMAXPROCS: '2'
-      TUNNL_SOAK: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '15m' || '30s' }}
+      SOAK_SECONDS: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '900' || '30' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -51,12 +51,12 @@ jobs:
       - name: Sustain load and reconnect
         shell: bash
         run: |
-          go test -mod=readonly -count 1 -timeout 20m -v -run '^TestRelaySoak$' ./integration | tee results/soak.txt
+          python3 scripts/stability.py --seconds "$SOAK_SECONDS" --output results/load
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: relay-performance
-          path: results/*.txt
+          path: results/
           retention-days: 14
           if-no-files-found: warn
           overwrite: true

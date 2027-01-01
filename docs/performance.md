@@ -1,6 +1,6 @@
 # Relay performance and stability
 
-[Relay performance](../.github/workflows/performance.yml) runs benchmarks, a Chromium preview and a 30-second load test on pull requests and pushes to main or release branches. Monday runs and manual dispatches extend the load test to 15 minutes. The `relay-performance` artifact retains the commit, toolchain, host information, raw results and benchmark medians for 14 days.
+[Relay performance](../.github/workflows/performance.yml) runs benchmarks, a Chromium preview and a 30-second load test on pull requests and pushes to main or release branches. Monday runs and manual dispatches extend the load test to 15 minutes. The `relay-performance` artifact retains the commit, toolchain, host information, raw results, load summary and benchmark medians for 14 days.
 
 All traffic stays on loopback. The client, relay, local origin and HTTP load generator share one Go process. This measures the complete forwarding path, including copies and allocations made by the test clients. Each run uses disposable certificates, names, credentials and SQLite storage.
 
@@ -41,6 +41,20 @@ Use a duration of at least 20 seconds and allow extra time for setup and the fin
 Each cycle reports HTTP requests per second, latency percentiles in 100 µs buckets, post-GC live heap, goroutines and the total size of database files including the WAL. Errors, corrupt echoes, idle workers and failed disconnects fail the run. After warming up both transports, growth above 64 MiB of live heap or 64 goroutines also fails it. Review trends across the full run for slower leaks.
 
 An initial two-minute macOS run completed 1,466,498 requests with zero errors across 24 sessions. Per-cycle p99 was at most 1.9 ms. After teardown each sample had at most 21 goroutines and 1.7 MB of live heap. Database files grew from 230,536 to 325,296 bytes between the first and last sample. These figures describe a synthetic local workload with a shared token.
+
+## Full-day stability rehearsal
+
+Run `make stability` for a 30-second local check. Run `make stability-24h` for one continuous day on a dedicated host. To choose another duration and persist results in a new directory, run the following from the same reviewed checkout.
+
+```sh
+python3 scripts/stability.py --seconds 86400 --output .data/soak-day-1
+```
+
+Keep the host awake and the working tree unchanged. The command keeps one process, relay, SQLite database and test certificate throughout. The test-only certificate lasts through the final reconnect. The runner defaults to two scheduler threads and uses four HTTP workers. Plan for sustained use of both cores. No customer data or external relay is involved.
+
+The runner prints the evidence directory. Keep `environment.json` and `soak.log` even on failure. A passing run also writes `report.json` after checking the cycle sequence, elapsed duration and request counts. The report includes commit, tracked edits, toolchain, timestamps, peak sampled live heap, goroutines, database size and throughput. Capture host CPU, memory and disk separately for capacity planning.
+
+For hosted CI, manually dispatch [Extended relay stability](../.github/workflows/stability.yml) with `workload=24h`. The default is a two-minute rehearsal. The long option consumes six sequential four-hour jobs. Each starts a new process and stores a separate artifact for 30 days. Require all six reports for the same commit before recording 24 hours of aggregate coverage. Use the single local run for day-long leak detection. Neither exercise replaces a staging test with realistic traffic and network limits.
 
 ## Browser preview and account lifecycle
 
